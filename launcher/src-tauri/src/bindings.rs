@@ -151,9 +151,25 @@ impl Default for Bindings {
     }
 }
 
-pub fn resolve_path(bindings: &Path, game_dir: &Path, base: &Path) -> PathBuf {
+pub fn resolve_path(bindings: &Path, game_dir: &Path, base: &Path, data_dir: &Path) -> PathBuf {
     if !bindings.as_os_str().is_empty() {
         return bindings.to_owned();
+    }
+    // Match the order prepare_command uses when launching the game, so the
+    // file shown here is the file Play reads: an existing data-dir file
+    // wins, then an existing game-folder file, then new files go to data.
+    let local = data_dir.join("bindings.ini");
+    if !data_dir.as_os_str().is_empty() && local.is_file() {
+        return local;
+    }
+    if !game_dir.as_os_str().is_empty() {
+        let game = game_dir.join("bindings.ini");
+        if game.is_file() {
+            return game;
+        }
+    }
+    if !data_dir.as_os_str().is_empty() {
+        return local;
     }
     if !game_dir.as_os_str().is_empty() {
         return game_dir.join("bindings.ini");

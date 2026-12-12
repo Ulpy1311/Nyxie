@@ -24,6 +24,7 @@ param(
     [string]$TargetDir = $env:CARGO_TARGET_DIR,
     [switch]$SkipBuild,
     [switch]$SkipInstaller,
+    [switch]$WithInstaller,
     [switch]$AllowDirty,
     [switch]$Help
 )
@@ -100,7 +101,13 @@ function Invoke-Build([string]$Dir, [hashtable]$Env, [scriptblock]$Command) {
     $previous = @{}
     foreach ($name in $Env.Keys) {
         $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
-        [Environment]::SetEnvironmentVariable($name, $Env[$name], 'Process')
+        if ($null -eq $Env[$name]) {
+            # PowerShell turns a $null string argument into "", which cargo
+            # then fails to parse (e.g. CODEGEN_UNITS=""); delete instead.
+            Remove-Item -Path "Env:$name" -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable($name, $Env[$name], 'Process')
+        }
     }
     Push-Location -LiteralPath $Dir
     # cargo and pnpm report progress on stderr; with output redirected, Windows PowerShell
@@ -112,7 +119,11 @@ function Invoke-Build([string]$Dir, [hashtable]$Env, [scriptblock]$Command) {
     } finally {
         Pop-Location
         foreach ($name in $previous.Keys) {
-            [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process')
+            if ($null -eq $previous[$name]) {
+                Remove-Item -Path "Env:$name" -ErrorAction SilentlyContinue
+            } else {
+                [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process')
+            }
         }
     }
 }
@@ -203,6 +214,8 @@ if ($SkipBuild) {
     Invoke-Build (Join-Path $launcherDir 'src-tauri') @{
         RUSTFLAGS = $null
         CARGO_ENCODED_RUSTFLAGS = $null
+        CARGO_PROFILE_RELEASE_LTO = $null
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS = $null
         CARGO_TARGET_DIR = $launcherTargetDir
         NYXIE_BUILD_ID = $buildId
     } { cargo build --release --locked }
@@ -261,7 +274,8 @@ $release = Join-Path $dist $package
 $stage = Join-Path $dist ('.release-' + [guid]::NewGuid().ToString('N') + '.part')
 $payload = Join-Path $stage $package
 $backup = Join-Path $stage 'previous'
-$makensis = if (-not $SkipInstaller) { Find-Makensis } else { $null }
+# Nyxie ships portable-only: the NSIS installer is opt-in via -WithInstaller.
+$makensis = if (-not $SkipInstaller -and $WithInstaller) { Find-Makensis } else { $null }
 
 $rootFiles = @('nyxie.exe', 'nyxie-launcher.exe', 'LICENSE', 'README.md', 'CHANGELOG.md')
 $subfolders = @{

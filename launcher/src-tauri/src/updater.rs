@@ -678,10 +678,15 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, _core_exe: &Path) -> Re
                 let _ = cfg.save(base);
             }
         }
-        // Best-effort cleanup of stale larp.exe when nyxie.exe is now installed alongside it.
-        let legacy = install_dir.join("larp.exe");
-        if legacy.is_file() && install_dir.join("nyxie.exe").is_file() {
-            let _ = fs::remove_file(&legacy);
+        // Best-effort cleanup of stale legacy core exes when nyxie.exe is
+        // now installed alongside them.
+        if install_dir.join("nyxie.exe").is_file() {
+            for legacy_name in ["larp.exe", "vodka.exe"] {
+                let legacy = install_dir.join(legacy_name);
+                if legacy.is_file() {
+                    let _ = fs::remove_file(&legacy);
+                }
+            }
         }
     }
 

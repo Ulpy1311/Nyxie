@@ -338,7 +338,6 @@ export const zhCN: Readonly<Record<string, string>> = {
   "Verified and imported runtime files.": "已校验并导入运行库文件。",
   "Verified Runtimes & MFG-Unlocker": "校验过的运行库与 MFG-Unlocker",
   "Verifying local runtime SHA-256 digests…": "正在校验本地运行库的 SHA-256…",
-  "Nyxie community": "Nyxie 社区",
   "Nyxie update": "Nyxie 更新",
   "Nyxie v{0} is available": "Nyxie v{0} 已发布",
   "Nyxie v{0} is available — click to install": "Nyxie v{0} 已发布，点击安装",

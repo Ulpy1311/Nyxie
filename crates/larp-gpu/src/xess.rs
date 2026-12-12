@@ -560,11 +560,21 @@ pub(crate) fn dispatch(
                 // SAFETY: a context the runtime made, no pipeline library.
                 let built = unsafe { (api.build)(runtime.handle, std::ptr::null_mut(), true, flags) };
                 if built < SUCCESS {
-                    once_failed("building pipelines for the responsive mask", built);
-                    return Err(());
+                    // Never let the mask break upscaling: drop the bit and
+                    // initialise with the flags the context was built with
+                    // at create time (the mask then simply is not passed).
+                    static SAID: AtomicBool = AtomicBool::new(false);
+                    if !SAID.swap(true, Relaxed) {
+                        tracing::warn!(
+                            result = %result_name(built),
+                            "XeSS: building pipelines with the responsive mask failed; continuing without the mask (said once; counted)"
+                        );
+                    }
+                    FAILED.fetch_add(1, Relaxed);
+                    flags &= !RESPONSIVE_PIXEL_MASK;
                 }
             }
-            let params = InitParams {
+            let mut params = InitParams {
                 output: ctx.output,
                 quality: ctx.quality,
                 flags,
@@ -584,8 +594,16 @@ pub(crate) fn dispatch(
             memory("right before the XeSS context is initialised");
             // SAFETY: a context the runtime made and parameters alive for
             // the call.
-            let result = unsafe { (api.init)(runtime.handle, &params) };
+            let mut result = unsafe { (api.init)(runtime.handle, &params) };
             memory("right after the XeSS context is initialised");
+            if result < SUCCESS && flags & RESPONSIVE_PIXEL_MASK != 0 {
+                // The mask bit is ours, not the title's: retry once without
+                // it rather than losing upscaling for this context.
+                flags &= !RESPONSIVE_PIXEL_MASK;
+                params.flags = flags;
+                result = unsafe { (api.init)(runtime.handle, &params) };
+                memory("right after the XeSS context is initialised without the mask");
+            }
             if result < SUCCESS {
                 once_failed("initialising", result);
                 return Err(());

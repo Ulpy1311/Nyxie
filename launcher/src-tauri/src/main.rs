@@ -95,9 +95,10 @@ fn load_bindings(
     state: State<'_, Launcher>,
     bindings_path: PathBuf,
     game_dir: PathBuf,
+    data_dir: PathBuf,
 ) -> Reply<bindings::BindingsPayload> {
     let _lock = state.settings_io.lock().unwrap();
-    let target = bindings::resolve_path(&bindings_path, &game_dir, &state.base);
+    let target = bindings::resolve_path(&bindings_path, &game_dir, &state.base, &data_dir);
     reply(bindings::load(&target))
 }
 
@@ -106,10 +107,11 @@ fn save_bindings(
     state: State<'_, Launcher>,
     bindings_path: PathBuf,
     game_dir: PathBuf,
+    data_dir: PathBuf,
     bindings: bindings::Bindings,
 ) -> Reply<bindings::BindingsPayload> {
     let _lock = state.settings_io.lock().unwrap();
-    let target = bindings::resolve_path(&bindings_path, &game_dir, &state.base);
+    let target = bindings::resolve_path(&bindings_path, &game_dir, &state.base, &data_dir);
     reply(bindings::save(&target, bindings))
 }
 
@@ -118,9 +120,10 @@ fn reset_bindings(
     state: State<'_, Launcher>,
     bindings_path: PathBuf,
     game_dir: PathBuf,
+    data_dir: PathBuf,
 ) -> Reply<bindings::BindingsPayload> {
     let _lock = state.settings_io.lock().unwrap();
-    let target = bindings::resolve_path(&bindings_path, &game_dir, &state.base);
+    let target = bindings::resolve_path(&bindings_path, &game_dir, &state.base, &data_dir);
     reply(bindings::save(&target, bindings::Bindings::default()))
 }
 

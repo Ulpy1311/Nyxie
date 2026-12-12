@@ -1745,6 +1745,7 @@ async function refreshBindings(notify = false): Promise<void> {
     const payload = await invoke<BindingsPayload>('load_bindings', {
       bindingsPath: config.paths.bindings,
       gameDir: config.paths.gameDir,
+      dataDir: config.paths.dataDir,
     })
     bindingsState = payload.bindings
     bindingsPath = payload.path
@@ -1767,6 +1768,7 @@ async function persistBindings(label = 'Saved'): Promise<void> {
     const payload = await invoke<BindingsPayload>('save_bindings', {
       bindingsPath: config.paths.bindings,
       gameDir: config.paths.gameDir,
+      dataDir: config.paths.dataDir,
       bindings: bindingsState,
     })
     bindingsState = payload.bindings
@@ -3239,6 +3241,7 @@ async function resetActiveSettingsTab(): Promise<void> {
       const payload = await invoke<BindingsPayload>('reset_bindings', {
         bindingsPath: config.paths.bindings,
         gameDir: config.paths.gameDir,
+        dataDir: config.paths.dataDir,
       })
       bindingsState = payload.bindings
       bindingsPath = payload.path

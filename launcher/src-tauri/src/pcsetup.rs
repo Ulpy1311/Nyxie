@@ -432,10 +432,13 @@ fn check_nvprofile(facts: &Facts, exe: &Path, root: &Path) -> Option<Check> {
     // The engine prints the setting's DWORD (`0x001ABC0F = 0x........`); show
     // it numerically instead of only the exit code.
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let heap = stdout
-        .rsplit("= 0x")
-        .next()
-        .and_then(|hex| u32::from_str_radix(hex.trim_start_matches(|c: char| !c.is_ascii_hexdigit()).split(|c: char| !c.is_ascii_hexdigit()).next()?, 16).ok());
+    // "Set" lines read `SETTING = now`; "Written" lines read
+    // `before -> now`. Take the hex run after the last marker either way.
+    let heap = stdout.rsplit("-> 0x").next().and_then(|tail| {
+        let after = tail.rsplit("= 0x").next().unwrap_or(tail);
+        let digits: String = after.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+        u32::from_str_radix(&digits, 16).ok()
+    });
     let heap_text = heap.map(|v| format!(" ({v:#010x})")).unwrap_or_default();
     Some(match code {
         Some(0) => Check::new("nvprofile", title, Status::Ok, format!("The driver's shader heap is raised for nyxie.exe{heap_text} (fewer 0x887A0005 device resets).")),
@@ -571,6 +574,7 @@ const RETIRED_STEMS: &[&str] = &[
     "43e24028d4a1faef.pixel",
     "43fc2af1f70920f1.pixel",
     "456f02b52910aabc.pixel",
+    "2d0cace65bc05bb2.pixel",
     "e732a8b4bea4c0dd.vertex",
     "1d7b30217b395cd8.vertex",
     "23f70fe3863757dc.vertex",

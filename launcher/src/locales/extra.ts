@@ -25,7 +25,6 @@ export const zhCNExtra: Record<string, string> = {
   'Auto-saved': '已自动保存',
   'Reset tab': '重置本页',
   'Check updates': '检查更新',
-  'Nyxie community': 'Nyxie 社区',
 }
 
 export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
@@ -76,7 +75,6 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     On: '開啟',
     Off: '關閉',
     Auto: '自動',
-    'Nyxie community': 'Nyxie 社群',
   },
   es: {
     Play: 'Jugar',
@@ -124,7 +122,6 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     On: 'Activado',
     Off: 'Desactivado',
     Auto: 'Auto',
-    'Nyxie community': 'Comunidad Nyxie',
   },
   'pt-BR': {
     Play: 'Jogar',
@@ -172,7 +169,6 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     On: 'Ligado',
     Off: 'Desligado',
     Auto: 'Auto',
-    'Nyxie community': 'Comunidade Nyxie',
   },
   fr: {
     Play: 'Jouer',
@@ -219,7 +215,6 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     On: 'Activé',
     Off: 'Désactivé',
     Auto: 'Auto',
-    'Nyxie community': 'Communauté Nyxie',
   },
   de: {
     Play: 'Spielen',
@@ -266,7 +261,6 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     On: 'Ein',
     Off: 'Aus',
     Auto: 'Auto',
-    'Nyxie community': 'Nyxie-Community',
   },
   ru: {
     Play: 'Играть',
@@ -313,7 +307,6 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     On: 'Вкл',
     Off: 'Выкл',
     Auto: 'Авто',
-    'Nyxie community': 'Сообщество Nyxie',
   },
   it: {
     Play: 'Gioca',

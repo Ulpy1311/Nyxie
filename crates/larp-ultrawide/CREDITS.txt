@@ -1,9 +1,10 @@
 VI-Ultrawide
 ============
 
-VODKA's ultrawide support (launcher: Graphics > Ultrawide, or LARP_ULTRAWIDE=1)
-is VI-Ultrawide v0.1.9 by outcome, built into vodka.exe from its source
-(commit 2368fc4).
+Nyxie's ultrawide support (launcher: Graphics > Ultrawide, or LARP_ULTRAWIDE=1)
+is VI-Ultrawide v0.1.9 by outcome, built into nyxie.exe from its source
+(commit 2368fc4). Thanks are also due to the upstream Vodka project, from
+which this support was carried over.
 
 Project: https://github.com/outcome/VI-Ultrawide
 

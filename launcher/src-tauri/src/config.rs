@@ -243,7 +243,10 @@ impl Config {
                             slot.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or_default();
                         if slot.is_absolute()
                             && !slot.starts_with(beside)
-                            && (parent == "app.skuza.vodka" || parent == "app.skuza.nyxie" || parent == "larp-launcher")
+                            && (parent == "app.skuza.vodka"
+                                || parent == "app.skuza.nyxie"
+                                || parent == "app.nyxie.launcher"
+                                || parent == "larp-launcher")
                             && (name == "cache" || name == "data")
                         {
                             *slot = beside.join(name);

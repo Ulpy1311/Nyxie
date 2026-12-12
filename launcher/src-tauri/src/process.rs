@@ -339,8 +339,14 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     // Keep vendor scratch inside the launch folder: NGX writes its data
     // folder under std::env::temp_dir() (see larp-gpu dlss.rs).
     let temp_dir = root.join("temp");
-    let _ = fs::create_dir_all(&temp_dir);
-    child.env("TEMP", &temp_dir).env("TMP", &temp_dir);
+    if fs::create_dir_all(&temp_dir).is_ok() {
+        child.env("TEMP", &temp_dir).env("TMP", &temp_dir);
+    }
+    // Always explicit, for every kind: the engine treats an unset
+    // LARP_F16_NATIVE as live, so leaving it unset would silently override
+    // an "off" choice here (and the managed-clear above removes any
+    // inherited value before this).
+    child.env("LARP_F16_NATIVE", if config.launch.f16_native { "1" } else { "0" });
     if kind == Kind::Profile {
         return Ok(child);
     }
@@ -512,9 +518,6 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if !launch.async_compute {
         child.env("LARP_ASYNC_COMPUTE", "0");
     }
-    // Always explicit: the engine treats an unset LARP_F16_NATIVE as live,
-    // so leaving it unset would silently override an "off" choice here.
-    child.env("LARP_F16_NATIVE", if launch.f16_native { "1" } else { "0" });
     if launch.weather_fix {
         child.env("LARP_WEATHER_FIX", "1");
     }

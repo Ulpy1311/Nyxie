@@ -170,7 +170,7 @@ Install Rust via rustup, Visual Studio Build Tools with the C++ x64 workload and
 
 The script builds `nyxie.exe` with `-C target-cpu=x86-64-v3`, compiles the replacement shaders through Cargo, and writes `dist\nyxie-win64`, its ZIP, and `dist\SHA256SUMS.txt`. Use `-TargetDir` to choose the Cargo output location or `-SkipBuild` to repackage an existing compatible release build. To run a source build, extract the resulting ZIP outside the checkout and follow the quick start.
 
-For a launcher build, install Node.js, pnpm, and WebView2. In `launcher\`, run `pnpm install` and `pnpm tauri build`. The packager bundles the launcher as `nyxie-launcher.exe` when available.
+For a launcher build, install Node.js, pnpm, and WebView2. In `launcher\`, run `pnpm install` and `pnpm tauri build`. Cargo produces the launcher binary as `larp-launcher.exe`; `scripts\build-release.ps1` renames its copy to `nyxie-launcher.exe` in the release ZIP. The installer is opt-in: pass `-WithInstaller` to also build `Nyxie-Setup.exe`; the default release is the portable ZIP only.
 
 ## License and credits
 
