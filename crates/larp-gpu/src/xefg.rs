@@ -201,7 +201,7 @@ fn resolve_xess_dir() -> Result<std::path::PathBuf, String> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(parent) = exe.parent()
     {
-        for candidate in [parent.join("xess"), parent.to_path_buf()] {
+        for candidate in [parent.join("bin").join("xess"), parent.join("xess"), parent.to_path_buf()] {
             if candidate.join("libxess_fg.dll").is_file() && candidate.join("libxell.dll").is_file() {
                 return Ok(candidate);
             }

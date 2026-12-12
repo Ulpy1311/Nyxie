@@ -56,6 +56,40 @@ pub fn warm_container(container: &[u8]) -> Result<HostShader, String> {
     host_shader(container)
 }
 
+/// Like [`warm_container`], plus whether the translation was already in the
+/// disk cache (a hit) rather than newly made: offline preparation uses it
+/// to skip re-checking pipelines that were already made for a cached
+/// translation, and to report honest compiled/cached counts.
+pub fn warm_container_reported(container: &[u8]) -> Result<(HostShader, bool), String> {
+    let translate = |c: &[u8]| larp_shader::emit::translate(c).map_err(|e| e.to_string());
+    translation_reported(container, "shader.dxil", translate)
+}
+
+/// Whether `container`'s current-key translation is already in the disk
+/// cache. Existence only: a damaged entry probes true and is then
+/// retranslated by the authoritative path, so this is advisory (used for
+/// the upfront already/todo count), never a correctness input.
+pub fn warm_present(container: &[u8]) -> bool {
+    let Some(cache) = CACHE.get() else {
+        return false;
+    };
+    let strips = postfx_strips(container);
+    let input = cache_input(
+        &build(),
+        larp_shader::emit::host_uses_wave32(),
+        larp_shader::emit::differs_by_diagnostics(container),
+        &postfx_key(larp_shader::emit::rules_for(container), strips),
+        container,
+    );
+    let converter: Translate<fn(&[u8]) -> Result<HostShader, String>> = Translate {
+        id: "shader.dxil",
+        translate: |_| Err("probe".to_owned()),
+        ran: AtomicBool::new(false),
+    };
+    let key = larp_pipeline::CacheKey::new(&converter, &input);
+    cache.path_for(&key).is_file()
+}
+
 /// Shaders found in the disk cache and newly translated during this process.
 pub fn stats() -> (u64, u64) {
     counts()
@@ -228,6 +262,15 @@ fn translation(
     id: &'static str,
     translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
 ) -> Result<HostShader, String> {
+    translation_reported(container, id, translate).map(|(shader, _)| shader)
+}
+
+/// [`translation`], plus whether the result was already in the disk cache.
+fn translation_reported(
+    container: &[u8],
+    id: &'static str,
+    translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
+) -> Result<(HostShader, bool), String> {
     // The screen effects left out of this program ([`postfx_strips`]): set around the
     // translation itself, so every way to it (a cache miss, the retry of an entry that does
     // not read back, no cache) on whatever thread asks for it (a pipeline worker, the prewarm
@@ -236,7 +279,7 @@ fn translation(
     let strips = postfx_strips(container);
     let translate = |c: &[u8]| larp_shader::emit::with_postfx_strips(strips, || translate(c));
     let out = match CACHE.get() {
-        Some(cache) => cached(
+        Some(cache) => cached_reported(
             cache,
             id,
             build(),
@@ -246,10 +289,11 @@ fn translation(
             container,
             translate,
         ),
-        None => translate(container),
+        None => translate(container).map(|shader| (shader, false)),
     };
     if strips.any() {
-        stripped(container, id, strips, &out);
+        let view: Result<&HostShader, &String> = out.as_ref().map(|(shader, _)| shader);
+        stripped(container, id, strips, &view);
     }
     out
 }
@@ -376,7 +420,7 @@ fn postfx_key(rules: [u8; 32], strips: Strips) -> [u8; 32] {
 
 /// Says that a program was given out with screen effects left out: a warning when it does not
 /// translate without them.
-fn stripped(container: &[u8], id: &'static str, strips: Strips, out: &Result<HostShader, String>) {
+fn stripped(container: &[u8], id: &'static str, strips: Strips, out: &Result<&HostShader, &String>) {
     let hash = blake3::hash(container).to_hex();
     let hash = &hash[..16];
     match out {
@@ -427,6 +471,12 @@ const KEYED: usize = 32 + 1 + 1 + 32;
 /// kept apart: every other translation is the same in both builds, which
 /// share them. `rules`: the digest of the rules by hash that apply to the
 /// container's program (`larp_shader::emit::rules_for`).
+/// The cache key input: build, host wave mode, diagnostics mark, rules,
+/// then the container ([`KEYED`] bytes before it).
+fn cache_input(build: &[u8; 32], wave32: bool, diagnostics: bool, rules: &[u8; 32], container: &[u8]) -> Vec<u8> {
+    [&build[..], &[u8::from(wave32)], &[u8::from(diagnostics)], &rules[..], container].concat()
+}
+
 fn cached(
     cache: &Cache,
     id: &'static str,
@@ -437,7 +487,21 @@ fn cached(
     container: &[u8],
     translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
 ) -> Result<HostShader, String> {
-    let input = [&build[..], &[u8::from(wave32)], &[u8::from(diagnostics)], &rules[..], container].concat();
+    cached_reported(cache, id, build, wave32, diagnostics, rules, container, translate).map(|(shader, _)| shader)
+}
+
+/// [`cached`], plus whether the entry was already on disk (a hit).
+fn cached_reported(
+    cache: &Cache,
+    id: &'static str,
+    build: &[u8; 32],
+    wave32: bool,
+    diagnostics: bool,
+    rules: &[u8; 32],
+    container: &[u8],
+    translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
+) -> Result<(HostShader, bool), String> {
+    let input = cache_input(build, wave32, diagnostics, rules, container);
     debug_assert_eq!(input.len(), KEYED + container.len());
     let converter = Translate {
         id,
@@ -453,20 +517,21 @@ fn cached(
             std::fs::read(&path).ok().and_then(|b| decode(&b))
         };
         if let Some(shader) = read {
-            let (counter, what) = if converter.ran.load(Ordering::Relaxed) {
-                (&MISSES, "translated and cached")
-            } else {
+            let hit = !converter.ran.load(Ordering::Relaxed);
+            let (counter, what) = if hit {
                 (&HITS, "from the cache")
+            } else {
+                (&MISSES, "translated and cached")
             };
             counter.fetch_add(1, Ordering::Relaxed);
             tracing::trace!(path = %path.display(), "shader cache: {what}");
-            return Ok(shader);
+            return Ok((shader, hit));
         }
         tracing::debug!(path = %path.display(), "shader cache: entry unreadable, translated again");
         let _ = std::fs::remove_file(&path);
     }
     MISSES.fetch_add(1, Ordering::Relaxed);
-    (converter.translate)(container)
+    (converter.translate)(container).map(|shader| (shader, false))
 }
 
 const MAGIC: &[u8; 4] = b"VSH1";

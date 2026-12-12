@@ -304,6 +304,10 @@ if (Test-Path -LiteralPath $release) {
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw "Move '$($item.FullName)' out of the release folder before rebuilding."
         }
+        if ($item.PSIsContainer -and $item.Name -eq 'bin') {
+            # Downloaded runtimes live in bin\ in a used folder; not payload.
+            continue
+        }
         if ($item.PSIsContainer -and $subfolders.ContainsKey($item.Name)) {
             foreach ($file in Get-ChildItem -LiteralPath $item.FullName -Force) {
                 if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or

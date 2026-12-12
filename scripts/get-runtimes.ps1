@@ -51,7 +51,7 @@ $runtimes = @{
     }
     DLSS = @{
         Label = 'NVIDIA DLSS 310.9.16'
-        Folder = 'dlss'
+        Folder = 'bin\dlss'
         Signer = 'NVIDIA Corporation'
         Base = $dlss
         Files = @(
@@ -61,7 +61,7 @@ $runtimes = @{
     }
     DLSSRR = @{
         Label = 'NVIDIA DLSS Ray Reconstruction 310.9.16'
-        Folder = 'dlss'
+        Folder = 'bin\dlss'
         Signer = 'NVIDIA Corporation'
         Base = "$dlss/lib/Windows_x86_64/rel"
         Files = @(
@@ -70,7 +70,7 @@ $runtimes = @{
     }
     DLSSINT8 = @{
         Label = 'DLSS INT8 Accelerator 0.4.3-bugfix2'
-        Folder = 'dlss-int8'
+        Folder = 'bin\dlss-int8'
         Archive = 'https://github.com/sdli1995/dlssg_for_sm86/releases/download/0.4.3-bugfix2/dlssg-release-0.4.3-bugfix2-x64.zip'
         ArchiveSha256 = '032735c063d372d52961ca4583d449fa2f800be74d5d6373da3ee9b574bc0860'
         Files = @(
@@ -87,7 +87,7 @@ $runtimes = @{
     }
     Streamline = @{
         Label = 'NVIDIA Streamline 2.14.16'
-        Folder = 'streamline'
+        Folder = 'bin\streamline'
         Signer = 'NVIDIA Corporation'
         Archive = 'https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip'
         ArchiveSha256 = '32041E51DB0CAB709A271B72A352281B690C2ABBD669A827809401A5DD23956B'
@@ -106,7 +106,7 @@ $runtimes = @{
     }
     MFG = @{
         Label = 'Universal MFG-Unlocker 1.7.3 (dashdogy/MFG-Unlocker)'
-        Folder = 'mfg'
+        Folder = 'bin\mfg'
         Archive = 'https://github.com/dashdogy/MFG-Unlocker/releases/download/v1.7.3/MFGUnlocker-v1.7.3.zip'
         ArchiveSha256 = '004A22747FD00AA0EA906B5D9A6F2F7EF35578631B7F3849DA73CBA811CD1222'
         Files = @(
@@ -115,7 +115,7 @@ $runtimes = @{
     }
     FSR = @{
         Label = 'AMD FidelityFX SDK 2.4.0'
-        Folder = 'fsr'
+        Folder = 'bin\fsr'
         Signer = 'Advanced Micro Devices'
         Base = $fsr
         Files = @(
@@ -127,7 +127,7 @@ $runtimes = @{
     }
     XeSS = @{
         Label = 'Intel XeSS SDK 3.0.2'
-        Folder = 'xess'
+        Folder = 'bin\xess'
         Signer = 'Intel Corporation'
         Archive = 'https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip'
         ArchiveSha256 = '88B8A373F30E33F3558A77A93E634F11B8132FC3047EA1A8EDEEAD32B8471990'
@@ -140,6 +140,7 @@ $runtimes = @{
     }
     SDL3 = @{
         Label = 'SDL3 3.4.20'
+        Folder = 'bin\sdl'
         Archive = 'https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20-win32-x64.zip'
         ArchiveSha256 = '368BED8B24E44AD9EA372990814F2343FCFB9E468ABB7F8F4A3BC146C7304752'
         Files = @(

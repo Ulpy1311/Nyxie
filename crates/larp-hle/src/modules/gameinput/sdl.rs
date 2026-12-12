@@ -167,11 +167,21 @@ impl Api {
     fn load() -> Result<(Api, PathBuf), String> {
         let folder = match std::env::var_os("LARP_SDL_PATH").filter(|p| !p.is_empty()) {
             Some(folder) => PathBuf::from(folder),
-            None => std::env::current_exe()
-                .map_err(|e| format!("no SDL3.dll: the executable's folder is not known ({e})"))?
-                .parent()
-                .map(PathBuf::from)
-                .unwrap_or_default(),
+            None => {
+                let exe_folder = std::env::current_exe()
+                    .map_err(|e| format!("no SDL3.dll: the executable's folder is not known ({e})"))?
+                    .parent()
+                    .map(PathBuf::from)
+                    .unwrap_or_default();
+                // Current layout keeps runtimes under bin\; the exe folder
+                // itself is the legacy location.
+                let bin_sdl = exe_folder.join("bin").join("sdl");
+                if bin_sdl.join("SDL3.dll").is_file() {
+                    bin_sdl
+                } else {
+                    exe_folder
+                }
+            }
         };
         let path = folder.join("SDL3.dll");
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();

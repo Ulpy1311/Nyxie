@@ -1,17 +1,5 @@
 export type Values = Record<string, string>
-export type Language =
-  | 'en'
-  | 'zh-CN'
-  | 'zh-TW'
-  | 'es'
-  | 'pt-BR'
-  | 'fr'
-  | 'de'
-  | 'ru'
-  | 'it'
-  | 'pl'
-  | 'tr'
-  | 'ko'
+export type Language = 'en' | 'id'
 export type Tab = 'Play' | 'Setup' | 'Settings' | 'Runtimes' | 'Console'
 export type ProcessKind = 'play' | 'shaders' | 'profile'
 export type SettingsTab = 'graphics' | 'upscaling' | 'keybinds' | 'game' | 'advanced'

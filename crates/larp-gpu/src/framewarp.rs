@@ -905,6 +905,8 @@ pub fn latewarp_dll_path() -> Option<PathBuf> {
                 && let Some(dir) = exe.parent()
             {
                 candidates.push(dir.to_path_buf());
+                candidates.push(dir.join("bin").join("dlss"));
+                candidates.push(dir.join("bin").join("streamline"));
                 candidates.push(dir.join("dlss"));
                 candidates.push(dir.join("streamline"));
             }

@@ -151,9 +151,15 @@ pub fn runtime_dir(exe: &Path) -> Result<PathBuf> {
 }
 
 fn resolve_runtime_dir(root: &Path, game_dir: &Path, subdir: &str, marker: &str) -> Option<PathBuf> {
-    [root.join(subdir), game_dir.join("bin").join(subdir)]
-        .into_iter()
-        .find(|dir| dir.join(marker).is_file())
+    // bin\<subdir> beside the launcher first (the current layout), then the
+    // legacy root\<subdir>, then the game folder's own bin\<subdir>.
+    [
+        root.join("bin").join(subdir),
+        root.join(subdir),
+        game_dir.join("bin").join(subdir),
+    ]
+    .into_iter()
+    .find(|dir| dir.join(marker).is_file())
 }
 
 fn resolve_mfg_unlocker(
@@ -170,6 +176,7 @@ fn resolve_mfg_unlocker(
         return Ok(Some(launch.mfg_unlocker.clone()));
     }
     Ok([
+        root.join("bin").join("mfg").join("MFGUnlocker.dll"),
         root.join("mfg").join("MFGUnlocker.dll"),
         game_dir.join("bin").join("mfg").join("MFGUnlocker.dll"),
     ]
@@ -260,6 +267,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_VSYNC",
     "LARP_ASYNC_COMPUTE",
     "LARP_F16_NATIVE",
+    "LARP_SDL_PATH",
     "LARP_WEATHER_FIX",
     "LARP_DS_TRIGGERS",
     "LARP_DS_HAPTICS",
@@ -279,39 +287,6 @@ fn is_managed_larp_env(upper_name: &str) -> bool {
             .iter()
             .filter_map(|def| def.env)
             .any(|key| key.eq_ignore_ascii_case(upper_name))
-}
-
-/// Nyxie first-run game settings for the reference rig (i5-12400F,
-/// RTX 3060 12 GB, 1440p): the cuts proven stable there. Seeded only when
-/// no settings.ini exists yet, and before the first Play command is
-/// prepared (prepare reads frame_generator from the file), so an existing
-/// file — the user's own choices — is never overwritten.
-fn seed_first_run_settings(data_dir: &Path) -> Result<()> {
-    if crate::settings::path(data_dir).exists() {
-        return Ok(());
-    }
-    let seed: crate::settings::Values = crate::settings::Values::from([
-        ("upscaler".into(), "dlss".into()),
-        ("upscaler_mode".into(), "quality".into()),
-        ("frame_rate".into(), "20".into()),
-        ("frame_generation".into(), "2x".into()),
-        ("frame_generator".into(), "dlss".into()),
-        ("reflex".into(), "boost".into()),
-        ("texture_detail".into(), "1 level down".into()),
-        ("draw_scale".into(), "50%".into()),
-        ("crowd_density".into(), "50%".into()),
-        ("traffic_density".into(), "50%".into()),
-        ("lod_scale".into(), "0.25".into()),
-        ("grass_lod".into(), "0.25".into()),
-        // Reduced-equivalent RT: the four shadow fields Nyxie's
-        // ray_tracing=reduced forced to their lowest values.
-        ("rt_directional_shadows".into(), "low".into()),
-        ("rt_local_shadows".into(), "low".into()),
-        ("rt_lod_light_shadows".into(), "off".into()),
-        ("rt_dynamic_shadows".into(), "off".into()),
-    ]);
-    crate::settings::save(data_dir, &seed)?;
-    Ok(())
 }
 
 fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> {
@@ -384,21 +359,28 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         return Ok(child);
     }
 
+    // Agility is loaded by the system D3D12 loader from D3D12\ beside the
+    // executable (a fixed SDK path with no override); without it there is
+    // no device at all, so fail here with the fix instead of later.
+    ensure!(
+        root.join("D3D12").join("D3D12Core.dll").is_file(),
+        "Direct3D 12 Agility SDK is not installed: D3D12\\D3D12Core.dll beside nyxie.exe is missing. Install it from the Runtimes tab, then Play again."
+    );
     config::validate_path("bindings", &paths.bindings)?;
     let data = config::data_dir(&paths.data_dir)?;
     child.env("LARP_DATA_DIR", data);
     let dlss_dir = resolve_runtime_dir(root, &paths.game_dir, "dlss", "nvngx_dlss.dll")
-        .unwrap_or_else(|| root.join("dlss"));
+        .unwrap_or_else(|| root.join("bin").join("dlss"));
     let fsr_dir = resolve_runtime_dir(
         root,
         &paths.game_dir,
         "fsr",
         "amd_fidelityfx_loader_dx12.dll",
     )
-    .unwrap_or_else(|| root.join("fsr"));
+    .unwrap_or_else(|| root.join("bin").join("fsr"));
     let xess_dir = resolve_runtime_dir(root, &paths.game_dir, "xess", "libxess.dll")
         .or_else(|| resolve_runtime_dir(root, &paths.game_dir, "xess", "libxess_fg.dll"))
-        .unwrap_or_else(|| root.join("xess"));
+        .unwrap_or_else(|| root.join("bin").join("xess"));
     let streamline_dir =
         resolve_runtime_dir(root, &paths.game_dir, "streamline", "sl.interposer.dll");
     child
@@ -407,6 +389,16 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         .env("LARP_XESS_PATH", &xess_dir);
     if let Some(ref dir) = streamline_dir {
         child.env("LARP_STREAMLINE_DIR", dir);
+    }
+    let sdl_dir = [
+        root.join("bin").join("sdl"),
+        root.to_path_buf(),
+        paths.game_dir.join("bin").join("sdl"),
+    ]
+    .into_iter()
+    .find(|dir| dir.join("SDL3.dll").is_file());
+    if let Some(dir) = sdl_dir {
+        child.env("LARP_SDL_PATH", dir);
     }
     let bindings_file = if !paths.bindings.as_os_str().is_empty() {
         Some(paths.bindings.clone())
@@ -472,7 +464,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
     if launch.dlss_int8 != "off" {
         let dir = resolve_runtime_dir(root, &paths.game_dir, "dlss-int8", "dlssg_sm86.dll")
-            .unwrap_or_else(|| root.join("dlss-int8"));
+            .unwrap_or_else(|| root.join("bin").join("dlss-int8"));
         child
             .env("LARP_DLSS_INT8", &launch.dlss_int8)
             .env("LARP_DLSS_INT8_DIR", dir);
@@ -677,9 +669,6 @@ impl Runner {
         ensure!(active.kind.is_none(), "An operation is already running");
         config.validate()?;
         let root = runtime_dir(&config.paths.larp_exe)?;
-        if kind == Kind::Play {
-            seed_first_run_settings(&config.paths.data_dir)?;
-        }
         let first = prepare_command(&config, &root, kind)?;
         if kind == Kind::Play {
             settings::save(&config.paths.data_dir, &changes)?;
@@ -1089,23 +1078,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn first_run_settings_seed_once() {
-        let dir = tempfile::tempdir().unwrap();
-        seed_first_run_settings(dir.path()).unwrap();
-        let loaded = crate::settings::load(dir.path()).unwrap();
-        assert_eq!(loaded.get("upscaler_mode").map(String::as_str), Some("quality"));
-        assert_eq!(loaded.get("frame_rate").map(String::as_str), Some("20"));
-        assert_eq!(loaded.get("rt_dynamic_shadows").map(String::as_str), Some("off"));
-        assert_eq!(loaded.get("texture_detail").map(String::as_str), Some("1 level down"));
-        // A second call must not overwrite the user's own file.
-        let path = crate::settings::path(dir.path());
-        std::fs::write(&path, "[picture]\r\nframe_rate = 60\r\n").unwrap();
-        seed_first_run_settings(dir.path()).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("frame_rate = 60"), "{text}");
-    }
-
-    #[test]
     fn cpp_exceptions_show_what_was_thrown() {
         let tail = "unhandled exception 0xe06d7363 at KERNELBASE.dll+0xc569a (C++ .J = 0x887e0003 thrown)\ntitle said: D3D12 XDXR Error:";
         let message = diagnose_exit_code(Kind::Play, Some(0xE06D_7363_u32 as i32), tail);
@@ -1155,6 +1127,9 @@ mod tests {
         fs::create_dir_all(&runtime).unwrap();
         fs::write(runtime.join("dlssg_sm86.dll"), b"marker").unwrap();
         fs::write(game.join(GAME_EXE), b"exe").unwrap();
+        // Play requires the Agility SDK beside the core executable.
+        fs::create_dir_all(root.join("D3D12")).unwrap();
+        fs::write(root.join("D3D12").join("D3D12Core.dll"), b"marker").unwrap();
         let mut config = Config {
             paths: config::Paths {
                 game_dir: game,
@@ -1278,6 +1253,8 @@ mod tests {
         fs::create_dir_all(&runtime).unwrap();
         fs::write(runtime.join("dlssg_sm86.dll"), b"marker").unwrap();
         fs::write(game.join(GAME_EXE), b"exe").unwrap();
+        fs::create_dir_all(root.join("D3D12")).unwrap();
+        fs::write(root.join("D3D12").join("D3D12Core.dll"), b"marker").unwrap();
         let mut config = Config {
             paths: config::Paths {
                 game_dir: game,

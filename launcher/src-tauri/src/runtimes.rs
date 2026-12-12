@@ -78,7 +78,7 @@ const PACKAGES: &[Package] = &[
         id: "sdl",
         title: "SDL3 3.4.20",
         detail: "Window and controller support.",
-        folder: "",
+        folder: "bin\\sdl",
         source: Source::Archive {
             url: "https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20-win32-x64.zip",
             pin: None,
@@ -100,7 +100,7 @@ const PACKAGES: &[Package] = &[
         id: "dlss",
         title: "NVIDIA DLSS 310.9.16",
         detail: "DLSS upscaling for GeForce RTX.",
-        folder: "dlss",
+        folder: "bin\\dlss",
         source: Source::Files {
             base: "https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel",
         },
@@ -114,7 +114,7 @@ const PACKAGES: &[Package] = &[
         id: "dlss-rr",
         title: "NVIDIA DLSS Ray Reconstruction 310.9.16",
         detail: "DLSS Ray Reconstruction denoiser (nvngx_dlssd.dll) for GeForce RTX.",
-        folder: "dlss",
+        folder: "bin\\dlss",
         source: Source::Files {
             base: "https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel",
         },
@@ -128,7 +128,7 @@ const PACKAGES: &[Package] = &[
         id: "dlss-int8",
         title: "DLSS INT8 Accelerator 0.4.3-bugfix2",
         detail: "Hardware INT8 Tensor Core acceleration for DLSS SR & Ray Reconstruction on GeForce RTX 20/30 (sdli1995/dlssg_for_sm86).",
-        folder: "dlss-int8",
+        folder: "bin\\dlss-int8",
         source: Source::Archive {
             url: "https://github.com/sdli1995/dlssg_for_sm86/releases/download/0.4.3-bugfix2/dlssg-release-0.4.3-bugfix2-x64.zip",
             pin: Some("032735c063d372d52961ca4583d449fa2f800be74d5d6373da3ee9b574bc0860"),
@@ -186,7 +186,7 @@ const PACKAGES: &[Package] = &[
         id: "fsr",
         title: "AMD FidelityFX 2.4.0",
         detail: "FSR upscaling and universal 2× frame generation for any Direct3D 12 GPU.",
-        folder: "fsr",
+        folder: "bin\\fsr",
         source: Source::Files {
             base: "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin",
         },
@@ -212,7 +212,7 @@ const PACKAGES: &[Package] = &[
         id: "xess",
         title: "Intel XeSS 3.0.2",
         detail: "XeSS Super Resolution and Frame Generation + XeLL (2× on NVIDIA/AMD, 2×–4× on Intel Arc).",
-        folder: "xess",
+        folder: "bin\\xess",
         source: Source::Archive {
             url: "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip",
             pin: Some("88b8a373f30e33f3558a77a93e634f11b8132fc3047ea1a8edeead32b8471990"),
@@ -244,7 +244,7 @@ const PACKAGES: &[Package] = &[
         id: "streamline",
         title: "NVIDIA Streamline 2.14.16",
         detail: "Native DLSS frame generation and Reflex (RTX 40/50 native; RTX 20/30 with MFG-Unlocker).",
-        folder: "streamline",
+        folder: "bin\\streamline",
         source: Source::Archive {
             url: "https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip",
             pin: Some("32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b"),
@@ -287,7 +287,7 @@ const PACKAGES: &[Package] = &[
         id: "mfg",
         title: "Universal MFG-Unlocker 1.7.3",
         detail: "Unlocks native Streamline DLSS Frame Generation (2×–4×) on GeForce RTX 20/30/40 series (dashdogy/MFG-Unlocker).",
-        folder: "mfg",
+        folder: "bin\\mfg",
         source: Source::Archive {
             url: "https://github.com/dashdogy/MFG-Unlocker/releases/download/v1.7.3/MFGUnlocker-v1.7.3.zip",
             pin: Some("004a22747fd00aa0ea906b5d9a6f2f7ef35578631b7f3849da73cba811cd1222"),
@@ -358,8 +358,7 @@ fn verify(actual: &str, expected: &str, file: &str) -> Result<()> {
     Ok(())
 }
 
-fn status(root: &Path, package: &Package) -> Status {
-    let dir = root.join(package.folder);
+fn status_in(dir: &Path, package: &Package) -> (State, Vec<&'static str>, Vec<&'static str>) {
     let mut missing = Vec::new();
     let mut mismatched = Vec::new();
     for member in package.members {
@@ -381,12 +380,35 @@ fn status(root: &Path, package: &Package) -> Status {
     } else {
         State::Verified
     };
+    (status, missing, mismatched)
+}
+
+fn status(root: &Path, package: &Package) -> Status {
+    let (mut state, mut missing, mut mismatched) = status_in(&root.join(package.folder), package);
+    // Legacy layout: installs from before runtimes moved under bin\ still
+    // count (the launch resolver finds those folders too), so an existing
+    // complete install is not forced to re-download.
+    if state != State::Verified
+        && let Some(legacy) = package.folder.strip_prefix("bin\\")
+    {
+        let (legacy_state, legacy_missing, legacy_mismatched) = status_in(&root.join(legacy), package);
+        let rank = |s: State| match s {
+            State::Verified => 2,
+            State::Installed => 1,
+            State::Missing => 0,
+        };
+        if rank(legacy_state) > rank(state) {
+            state = legacy_state;
+            missing = legacy_missing;
+            mismatched = legacy_mismatched;
+        }
+    }
     Status {
         id: package.id,
         title: package.title,
         detail: package.detail,
         folder: package.folder,
-        status,
+        status: state,
         missing,
         mismatched,
     }
@@ -565,7 +587,7 @@ pub fn install(app: &AppHandle, root: &Path, id: Option<&str>) -> Result<()> {
         .https_only(true)
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(900))
-        .user_agent("LARP Launcher/0.1")
+        .user_agent(format!("Nyxie Launcher/{}", crate::updater::CURRENT_VERSION))
         .build()?;
     if let Some(id) = id {
         let package = lookup(id)?;
@@ -578,7 +600,7 @@ pub fn install(app: &AppHandle, root: &Path, id: Option<&str>) -> Result<()> {
     let mut errors = Vec::new();
     for package in PACKAGES {
         let current = status(root, package);
-        if current.status == State::Missing
+        if current.status != State::Verified
             && let Err(error) = install_one(app, &client, root, package, &current)
         {
             errors.push(format!("{}: {error:#}", package.title));

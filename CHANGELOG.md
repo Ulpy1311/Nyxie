@@ -1,5 +1,20 @@
 # Changelog
 
+## 5.0.1 - Runtime folders under bin\, Prepare Shaders verify-only, English + Indonesian only
+
+- Downloaded runtimes now install into `bin\` beside the launcher (`bin\dlss`, `bin\fsr`,
+  `bin\xess`, `bin\streamline`, `bin\mfg`, `bin\dlss-int8`, `bin\sdl`); the launch resolver
+  still finds legacy root-level installs, and the Runtimes tab hash-verifies from either
+  location. Agility stays in `D3D12\` beside the executable (the system loader's fixed SDK
+  path), and Play now fails early with instructions when it is missing instead of dying later.
+- Prepare Shaders verifies already-translated shaders instead of redoing their pipeline
+  checks: progress lines now carry `already=/todo=` up front and
+  `cached=/compiled=/pipelines=/pipeline_skipped=/failed=` counts, and the final summary
+  separates cached-verified from newly translated.
+- The launcher interface is English or Bahasa Indonesia only; other locales were removed.
+- There is no seeded first-run graphics profile anymore: defaults are the neutral upstream
+  ones, and every setting is the user's own choice.
+
 ## 5.0.0 - Nyxie: Vodka fork, portable single-folder build, first-run device profile
 
 Nyxie 5.0.0 is a fork of Vodka v0.6.1 (see the entries below for that history), renamed and

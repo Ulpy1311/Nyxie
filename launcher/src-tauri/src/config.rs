@@ -88,7 +88,7 @@ impl Default for LaunchOptions {
             dlss_int8: "off".into(),
             rt: "hardware".into(),
             mip_bias: None,
-            subrender_workers: 6,
+            subrender_workers: 8,
             lazy_pipelines: false,
             perf_overlay: false,
             hide_pipeline_banner: false,
@@ -131,9 +131,7 @@ fn default_language() -> String {
     "en".into()
 }
 
-pub const SUPPORTED_LANGUAGES: &[&str] = &[
-    "en", "zh-CN", "zh-TW", "es", "pt-BR", "fr", "de", "ru", "it", "pl", "tr", "ko",
-];
+pub const SUPPORTED_LANGUAGES: &[&str] = &["en", "id"];
 
 pub const SUPPORTED_GAME_LANGUAGES: &[&str] = &[
     "auto", "en-US", "fr-FR", "de-DE", "it-IT", "es-ES", "es-MX", "pt-BR", "pt-PT", "ru-RU",

@@ -289,7 +289,7 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'mfgUnlocker',
     label: 'Custom MFG-Unlocker DLL',
-    description: 'Optional override DLL path. Leave blank to use the built-in verified mfg/MFGUnlocker.dll.',
+    description: 'Optional override DLL path. Leave blank to use the built-in verified bin/mfg/MFGUnlocker.dll.',
     control: 'dll',
   },
   {

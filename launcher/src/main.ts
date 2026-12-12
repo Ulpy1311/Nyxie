@@ -305,7 +305,7 @@ function dlssFgStackState(): {
   }
   const ok = (id: string) => {
     const p = packages.find(pkg => pkg.id === id)
-    return !!p && p.status !== 'Missing'
+    return !!p && p.status === 'Verified'
   }
   const dlssReady = ok('dlss')
   const streamlineReady = ok('streamline')
@@ -1146,7 +1146,7 @@ function renderXessBannerOnPlay(): string {
   const gen = settingValue('frame_generator')
   const wantsXess = up === 'xess' || (fgActive && gen === 'xess')
   if (!wantsXess) return ''
-  const missing = packages.some(pkg => pkg.id === 'xess' && pkg.status === 'Missing')
+  const missing = packages.some(pkg => pkg.id === 'xess' && pkg.status !== 'Verified')
   if (!missing) return ''
   const unavailable = !config.paths.larpExe
   const disabled = unavailable || runtimeBusy || isBusyProcess() || updateInstalling
@@ -1597,7 +1597,7 @@ function renderDlssRuntimeCallouts(): string {
   const unavailable = !config.paths.larpExe
   const disabled = unavailable || runtimeBusy || isBusyProcess() || updateInstalling
   return features
-    .filter(({ enabled, id }) => enabled && packages.some(pkg => pkg.id === id && pkg.status === 'Missing'))
+    .filter(({ enabled, id }) => enabled && packages.some(pkg => pkg.id === id && pkg.status !== 'Verified'))
     .map(({ id, label }) => `
       <div class="callout" role="note">
         <div class="callout-body">
@@ -2405,7 +2405,7 @@ function renderRuntimeBadgeHtml(status: string): string {
 
 function renderRuntimes(): string {
   const root = larpRootDir()
-  const missingCount = packages.filter(p => p.status === 'Missing').length
+  const missingCount = packages.filter(p => p.status !== 'Verified').length
   const verifiedCount = packages.filter(p => p.status === 'Verified').length
   const canInstallAll = missingCount > 0 && !!config.paths.larpExe
 

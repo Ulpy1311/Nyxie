@@ -486,7 +486,14 @@ pub(crate) fn load_dlss_int8() {
         };
         let dir = match std::env::var_os("LARP_DLSS_INT8_DIR").filter(|dir| !dir.is_empty()) {
             Some(dir) => std::path::absolute(dir),
-            None => std::env::current_exe().map(|exe| exe.with_file_name("dlss-int8")),
+            None => std::env::current_exe().map(|exe| {
+                let bin_dir = exe.with_file_name("bin").join("dlss-int8");
+                if bin_dir.join("dlssg_sm86.dll").is_file() {
+                    bin_dir
+                } else {
+                    exe.with_file_name("dlss-int8")
+                }
+            }),
         };
         let dir = match dir {
             Ok(dir) => dir,
@@ -526,7 +533,13 @@ fn folder() -> Option<std::path::PathBuf> {
     if let Some(dir) = std::env::var_os("LARP_STREAMLINE_DIR").filter(|d| !d.is_empty()) {
         return Some(dir.into());
     }
-    Some(std::env::current_exe().ok()?.parent()?.join("streamline"))
+    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let bin_dir = exe_dir.join("bin").join("streamline");
+    if bin_dir.join("sl.interposer.dll").is_file() {
+        Some(bin_dir)
+    } else {
+        Some(exe_dir.join("streamline"))
+    }
 }
 
 fn wide(s: &std::ffi::OsStr) -> Vec<u16> {

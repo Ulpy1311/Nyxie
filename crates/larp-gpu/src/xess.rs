@@ -185,7 +185,11 @@ fn library_path() -> Result<String, String> {
         return Ok(format!(r"{}\{LIBRARY}", folder.trim_end_matches(['\\', '/'])));
     }
     let program = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
-    [program.as_ref().map(|p| p.join("xess")), program]
+    [
+        program.as_ref().map(|p| p.join("bin").join("xess")),
+        program.as_ref().map(|p| p.join("xess")),
+        program,
+    ]
         .into_iter()
         .flatten()
         .map(|folder| folder.join(LIBRARY))

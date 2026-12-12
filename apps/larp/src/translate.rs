@@ -945,12 +945,15 @@ pub fn prepare_shaders(
     // so we report accurate PROGRESS done/total counts, keeping only their
     // hashes.
     let mut seen: HashSet<blake3::Hash> = HashSet::new();
+    let mut already = 0usize;
     each_container(&paths, |bytes| {
-        seen.insert(blake3::hash(&bytes));
+        if seen.insert(blake3::hash(&bytes)) && larp_hle::modules::d3d12x::warm_present(&bytes) {
+            already += 1;
+        }
     });
 
     let total = seen.len();
-    println!("PROGRESS 0/{total}");
+    println!("PROGRESS 0/{total} already={already} todo={}", total - already);
     let _ = std::io::stdout().flush();
     if total == 0 {
         println!("prepared     0/0 shaders (no shader containers found)");
@@ -963,25 +966,40 @@ pub fn prepare_shaders(
     let ok_count = AtomicUsize::new(0);
     let pipe_count = AtomicUsize::new(0);
     let skip_count = AtomicUsize::new(0);
+    let cached_count = AtomicUsize::new(0);
+    let compiled_count = AtomicUsize::new(0);
+    let pipeline_skipped_count = AtomicUsize::new(0);
     let progress_lock = Mutex::new(());
 
     let prepare = |batch: &[Vec<u8>]| {
         let next = AtomicUsize::new(0);
         pool(threads.min(batch.len()), device.as_ref(), |device| {
             while let Some(bytes) = batch.get(next.fetch_add(1, Ordering::Relaxed)) {
-                match larp_hle::modules::d3d12x::warm_container(bytes) {
-                    Ok(shader) => {
+                match larp_hle::modules::d3d12x::warm_container_reported(bytes) {
+                    Ok((shader, hit)) => {
                         ok_count.fetch_add(1, Ordering::Relaxed);
-                        if let Some((h, stub_ps)) = device {
-                            let made = match shader.stage {
-                                HwStage::Vs => h.pipeline(&shader, stub_ps).map(drop),
-                                HwStage::Cs => h.compute_pipeline(&shader).map(drop),
-                                HwStage::Ms => h.mesh_pipeline(&shader, stub_ps).map(drop),
-                                _ => host::stub_vs(&shader)
-                                    .and_then(|vs| h.pipeline(&vs, &shader).map(drop)),
-                            };
-                            if made.is_ok() {
-                                pipe_count.fetch_add(1, Ordering::Relaxed);
+                        if hit {
+                            // Already translated in an earlier run: the
+                            // throwaway pipeline check was made then too, so
+                            // skip re-creating it (Play recompiles anything
+                            // the driver cache no longer holds).
+                            cached_count.fetch_add(1, Ordering::Relaxed);
+                            if device.is_some() {
+                                pipeline_skipped_count.fetch_add(1, Ordering::Relaxed);
+                            }
+                        } else {
+                            compiled_count.fetch_add(1, Ordering::Relaxed);
+                            if let Some((h, stub_ps)) = device {
+                                let made = match shader.stage {
+                                    HwStage::Vs => h.pipeline(&shader, stub_ps).map(drop),
+                                    HwStage::Cs => h.compute_pipeline(&shader).map(drop),
+                                    HwStage::Ms => h.mesh_pipeline(&shader, stub_ps).map(drop),
+                                    _ => host::stub_vs(&shader)
+                                        .and_then(|vs| h.pipeline(&vs, &shader).map(drop)),
+                                };
+                                if made.is_ok() {
+                                    pipe_count.fetch_add(1, Ordering::Relaxed);
+                                }
                             }
                         }
                     }
@@ -992,7 +1010,14 @@ pub fn prepare_shaders(
                 let d = done.fetch_add(1, Ordering::Relaxed) + 1;
                 if d.is_multiple_of(64) || d == total {
                     let _g = lock(&progress_lock);
-                    println!("PROGRESS {d}/{total}");
+                    println!(
+                        "PROGRESS {d}/{total} cached={} compiled={} pipelines={} pipeline_skipped={} failed={}",
+                        cached_count.load(Ordering::Relaxed),
+                        compiled_count.load(Ordering::Relaxed),
+                        pipe_count.load(Ordering::Relaxed),
+                        pipeline_skipped_count.load(Ordering::Relaxed),
+                        skip_count.load(Ordering::Relaxed),
+                    );
                     let _ = std::io::stdout().flush();
                 }
             }
@@ -1012,15 +1037,24 @@ pub fn prepare_shaders(
     // A file that changed or went between the passes leaves fewer done.
     let d = done.load(Ordering::Relaxed);
     if d != total && !d.is_multiple_of(64) {
-        println!("PROGRESS {d}/{total}");
+        println!(
+            "PROGRESS {d}/{total} cached={} compiled={} pipelines={} pipeline_skipped={} failed={}",
+            cached_count.load(Ordering::Relaxed),
+            compiled_count.load(Ordering::Relaxed),
+            pipe_count.load(Ordering::Relaxed),
+            pipeline_skipped_count.load(Ordering::Relaxed),
+            skip_count.load(Ordering::Relaxed),
+        );
         let _ = std::io::stdout().flush();
     }
 
-    let (hits, misses) = larp_hle::modules::d3d12x::shader_cache_stats();
     println!(
-        "prepared     {}/{total} shaders ({hits} cached, {misses} newly translated, {} pipelines, {} skipped)",
+        "prepared     {}/{total} shaders ({} cached verified, {} newly translated, {} pipelines made, {} pipeline checks skipped, {} failed)",
         ok_count.load(Ordering::Relaxed),
+        cached_count.load(Ordering::Relaxed),
+        compiled_count.load(Ordering::Relaxed),
         pipe_count.load(Ordering::Relaxed),
+        pipeline_skipped_count.load(Ordering::Relaxed),
         skip_count.load(Ordering::Relaxed),
     );
     Ok(())
