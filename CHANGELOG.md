@@ -1,5 +1,13 @@
 # Changelog
 
+> Maintainer note: Nyxie entries (5.x, newest first) sit on top; upstream Vodka history
+> below them is preserved verbatim. Version sync is enforced by `scripts/build-release.ps1`:
+> root workspace `Cargo.toml`, `launcher/src-tauri/Cargo.toml`, `tauri.conf.json`,
+> `launcher/package.json`, both `Cargo.lock` files and the first `##` heading here must
+> all agree. Nyxie-line deliberate deviations from upstream are documented in each entry —
+> read them before re-merging a newer upstream snapshot (baseline `096ef46` = v0.6.1,
+> branch `upstream-063` = v0.6.3).
+
 ## 5.0.2 - Vodka v0.6.3 update: first-menu input, DLSS reflections, smoother aiming
 
 Nyxie 5.0.2 carries the upstream Vodka v0.6.2 + v0.6.3 changes (entries below), merged onto
@@ -8,42 +16,180 @@ runtimes under `bin\`, verify-only Prepare Shaders, English + Indonesian launche
 (now with Windows-language auto-detection between the two), updater stays disabled
 (serba manual), installer stays opt-in.
 
+Merge method (for maintainers): git 3-way merge from the 5.0.1 tree (baseline commit
+`096ef46` = Vodka v0.6.1) with an `upstream-063` branch holding the v0.6.3 snapshot.
+Of the 82 upstream-changed files, 37 ported byte-identical, 29 merged with Nyxie grafts
+re-applied, the rest are the deliberate deviations listed below. Verification at release:
+engine tests 883 passed, launcher 64 passed, localization 8/8, packaging fixture passed,
+plus two adversarial audits (graft preservation, upstream completeness) clean.
+
+Upstream changes taken in full:
 - First menu accepts keyboard, mouse and controller input while startup pipelines compile
-  (supported builds); loading still waits for queued graphics before gameplay.
-- Restored 16-pixel alignment for scaled DLSS (striped reflections fixed); Native DLAA is
-  experimental on Series S up to 2560x1440 with a Quality fallback, and DLSS preview/F9
-  show the actual render sizes.
-- Smoother aiming/zoom (decoded-texture cache, burst-contention removal in view/descriptor
-  lanes), texture-streaming and memory fixes, launcher save imports are staged with
-  backup + rollback, PC Setup counts pagefiles across drives, crash notices keep GPU
-  error codes, and saved keyboard bindings reload while playing.
-- Shader translation cache is preserved from 5.0.1: the one upstream token change that
-  would have renamed every cache key was deliberately not taken, so existing prepared
-  shaders stay hits (the warm pipeline list still refreshes once for the new executable).
+  (supported builds: the input gate now lifts once the render-phase barrier hook is
+  verified installed; unsupported builds keep the earlier hold). Loading still waits for
+  queued graphics before gameplay, so the screen may go black briefly after Start.
+- Restored 16-pixel alignment for scaled DLSS (striped reflections fixed; at 3440x1440
+  Balanced uses 2000x832 again). For scaled modes this matches the 5.0.1 behavior
+  exactly; the new part is Native DLAA using the exact selected output size, gated to
+  DLSS at listed outputs up to 2560x1440 on Series S (experimental, Quality fallback).
+  DLSS preview in the launcher and F9 show the actual render sizes.
+- Smoother aiming/zoom: decoded-zlib cache (`inflate_cache`), burst-contention removal
+  in view/descriptor lanes (4096 slot stripes default-on, snapshot-then-release binds,
+  mip changes no longer invalidate buffer histories), texture-streaming and memory
+  fixes (mips rows no longer cache-forever on failure, streamed pipeline saving,
+  VRAM reclaim on DLSS mode switches), and the retail allocator race crash fix.
+- Controls: multi-camera aim lock fix, raw-mouse handover, focus-click suppression,
+  radio/van minigame stick contexts, saved keyboard bindings reload while playing
+  (Enabled/NativeAim/MenuMouse/prompt icons still need a restart).
+- Launcher: save imports staged on-volume + validated + backup/rollback
+  (`save_import.rs` replaces the old in-place copy), PC Setup counts pagefiles across
+  drives and reports a declined administrator prompt as failure, crash notices keep
+  GPU error codes and distinguish low-memory, backend status strings localize via
+  `backend-text.ts` (display only; logs unchanged), Prepare Shaders reports progress
+  during discovery and skips unrelated files on the second pass (Nyxie's verify-only
+  counters grafted on top, unchanged semantics).
+- Tooling: `scripts/check.ps1`, Windows CI workflow, packaging fixture tests, hardened
+  `build-release.ps1` (version also checked against `Cargo.lock`, RETIRED list parsed
+  fail-closed, frontend built before the engine). Runtime versions unchanged upstream
+  (DLSS 310.9.16, Streamline 2.14.16, XeSS 3.0.2, FSR SDK 2.4.0, SDL 3.4.20, Agility
+  1.620.2, MFG-Unlocker 1.7.3) — no runtime re-download needed for an upgrade.
+
+Deliberate deviations from upstream (do not "fix" these by re-merging blindly):
+- Shader cache freeze: upstream 0.6.3 changed `shader_cache.rs` by one token
+  (`fn postfx_asked` -> `pub(crate) fn postfx_asked`). Because the translator build
+  hash includes that file's own normalized source, that single token renames every
+  translation cache key (upstream's "0% invalidation" does not hold against 0.6.1).
+  Nyxie does NOT take that token, and does not take the manifest `postfx` identity
+  part that needs it, so `crates/larp-gpu/src/shader_cache.rs` stays byte-identical
+  to 5.0.1 and existing prepared caches hit 100%. Cost: the warm-start manifest does
+  not distinguish postfx toggles between sessions (worst case: related pipelines
+  recompile; never a wrong hit). Pipeline blobs are unaffected either way.
+- Languages: upstream restructured to 13 lazy catalogs + Arabic RTL + Windows
+  auto-detection. Nyxie takes the skeleton restricted to `auto`/`en`/`id`:
+  Windows display language `id*` selects Bahasa Indonesia, everything else English.
+  The other 11 locale files and all RTL machinery are rejected by design (permanent).
+  `id.ts` was extended to the full upstream key inventory.
+- Updater stays disabled (manual updates only, serba manual): upstream semver/archive
+  hardening is ported into the dormant code, but `check()` never contacts any host
+  and there is no Nyxie release repo yet (`REPO` is a documented placeholder).
+- Installer stays opt-in: portable ZIP is the default release; `Nyxie-Setup.exe`
+  (upstream NSIS, install to %LOCALAPPDATA% + registry + shortcuts) is built only
+  with `-WithInstaller`.
+- Runtime layout stays under `bin\` and the launcher base stays unconditionally the
+  executable folder (upstream's `vodka-portable.txt` marker is superseded); legacy
+  root-level runtime folders still resolve and still verify as SHA-256 Verified.
+
+Upgrade note: extract over the existing folder. `data\`, saves, bindings, settings and
+both caches carry over untouched; the first Prepare Shaders on 5.0.2 should report
+nearly everything as `already=` (verify-only), and the warm pipeline list refreshes
+once for the new executable as upstream does.
 
 ## 5.0.1 - Runtime folders under bin\, Prepare Shaders verify-only, English + Indonesian only
 
-- Downloaded runtimes now install into `bin\` beside the launcher (`bin\dlss`, `bin\fsr`,
-  `bin\xess`, `bin\streamline`, `bin\mfg`, `bin\dlss-int8`, `bin\sdl`); the launch resolver
-  still finds legacy root-level installs, and the Runtimes tab hash-verifies from either
-  location. Agility stays in `D3D12\` beside the executable (the system loader's fixed SDK
-  path), and Play now fails early with instructions when it is missing instead of dying later.
-- Prepare Shaders verifies already-translated shaders instead of redoing their pipeline
-  checks: progress lines now carry `already=/todo=` up front and
-  `cached=/compiled=/pipelines=/pipeline_skipped=/failed=` counts, and the final summary
-  separates cached-verified from newly translated.
-- The launcher interface is English or Bahasa Indonesia only; other locales were removed.
-- There is no seeded first-run graphics profile anymore: defaults are the neutral upstream
-  ones, and every setting is the user's own choice.
+Patch release on the same Vodka v0.6.1 base as 5.0.0. Themes: keep the launch folder
+tidy and self-contained, stop redoing finished work, ship only the two languages the
+project actually uses, and make defaults neutral (the user's own choices rule).
+
+- Runtimes install under `bin\` beside the launcher (`bin\dlss`, `bin\fsr`, `bin\xess`,
+  `bin\streamline`, `bin\mfg`, `bin\dlss-int8`, `bin\sdl` with `SDL3.dll` inside it).
+  The launch resolver probes `bin\<pkg>` first, then the legacy root-level folder, then
+  the game folder's `bin\<pkg>`; the Runtimes tab hash-verifies (SHA-256 per member)
+  from either location, so pre-5.0.1 installs stay Verified without re-downloading.
+  Install All now also repairs hash-mismatched packages, not only missing ones, and the
+  DLSS/XeSS banners trigger on anything not Verified. Agility stays in `D3D12\` beside
+  the executable because the system loader only reads the fixed SDK path `.\D3D12\`
+  (no env override exists); Play now fails early with instructions if
+  `D3D12\D3D12Core.dll` is missing instead of dying later without a device.
+- SDL gained real launch wiring: the launcher sets `LARP_SDL_PATH` (managed env) to the
+  folder it resolved, and the engine falls back to `bin\sdl\SDL3.dll` then the exe
+  folder for standalone runs. Vendor scratch (NGX `temp_dir()`) is redirected to the
+  launch folder's `temp\` for the child process.
+- Prepare Shaders is verify-mostly on re-runs. Translation itself was already skipped
+  on a valid content-keyed cache hit; the repeated work was the throwaway stub pipeline
+  creation per shader plus two full game-directory scans. Now: an upfront probe counts
+  `already=/todo=`, cache hits skip the stub pipeline check (`pipeline_skipped=`), and
+  progress lines carry `cached=/compiled=/pipelines=/pipeline_skipped=/failed=` with a
+  final summary separating cached-verified from newly translated. The cache key itself
+  (BLAKE3 of translator sources + settings + container) is unchanged in behavior.
+- Ports kept from the pre-fork Nyxie line, hardened in this patch series: XeSS
+  responsive-mask forwarding with init-time pipeline build and a no-mask fallback
+  (a mask failure must never break upscaling), reactive-mask diagnostic counters in
+  the FSR and XeSS report lines, f16 launcher reachability with an always-explicit
+  `LARP_F16_NATIVE` env (the engine treats unset as live), and PC Setup additions
+  (fixed-16GB pagefile detection note, numeric shader-heap DWORD readout, incomplete
+  shader-pack detection against the shipped manifest incl. retired stems).
+- Bindings resolution is identical in the UI and at Play (configured path, then
+  existing `data\bindings.ini`, then existing game-folder file; new files are created
+  in `data\` first) so keybind edits in the launcher are never silently shadowed.
+- Languages: English + Bahasa Indonesia only, permanently. A complete Indonesian
+  catalog (`launcher/src/locales/id.ts`) was created; the other upstream locale files
+  and the old merged `extra.ts` were deleted from the Nyxie tree, and the backend
+  language list was restricted accordingly (auto-detection between the two arrived
+  in 5.0.2). In-game title language options are unaffected (they are the game's own).
+- No seeded first-run graphics profile anymore: the 5.0.0 reference-rig seed
+  (Quality/cap 20/texture -1/50% cuts/RT-reduced equivalents/subrender 6) was removed
+  entirely; defaults are the neutral upstream ones (subrender back to 8) and every
+  setting is the user's own choice. Existing `settings.ini` files were never touched.
+- Portable hardening: a blank marker is no longer needed (base is always the exe
+  folder), pre-portable configs are rebased beside the launcher on load, the updater's
+  system-temp download fallback was removed, and its install directory is forced to
+  the launcher folder.
 
 ## 5.0.0 - Nyxie: Vodka fork, portable single-folder build, first-run device profile
 
 Nyxie 5.0.0 is a fork of Vodka v0.6.1 (see the entries below for that history), renamed and
 repackaged under the Nyxie name. The launcher is now fully portable: config, cache, data,
 logs, WebView2 profile and downloaded runtimes all stay in the folder it is launched from.
-First runs are seeded with the reference-rig profile (i5-12400F / RTX 3060 12 GB / 1440p).
 Community links to the upstream project and its update host were removed; Nyxie has no
 update server yet, so the in-app updater is disabled until it has one.
+
+Lineage (for maintainers): git baseline `096ef46` is the untouched Vodka v0.6.1 snapshot
+(GPL-3.0-or-later; upstream history below is preserved verbatim and LICENSE/credits are
+retained — only branding and packaging changed). Engine, launcher UI, keyboard/prompts/
+pad/console handling are upstream Vodka's throughout; the pre-fork Nyxie engine and
+frontend were retired in favor of the fork, keeping only the audited ports listed below.
+Release shape: portable ZIP only (`nyxie-win64.zip`, flat payload: `nyxie.exe`,
+`nyxie-launcher.exe`, LICENSE/README/CHANGELOG, `scripts\`, `licenses\`,
+`shader-replace\`), built by `scripts\build-release.ps1 -SkipInstaller`; the NSIS
+installer exists but is opt-in (`-WithInstaller`, off by default).
+
+Rebrand applied consistently: product "Nyxie", launcher display name "Nyxie Launcher",
+core binary `nyxie.exe`, launcher binary `nyxie-launcher.exe`, Tauri identifier
+`app.nyxie.launcher`, build token `NYXIE-BUILD-ID`, version scheme 5.x synchronized in
+root/workspace Cargo, launcher Cargo, `tauri.conf.json`, `package.json`, `CHANGELOG.md`
+(first heading) and both Cargo.lock files (the packager enforces agreement).
+Legacy exe names (`vodka.exe`, `larp.exe`) remain only as migration probes/allowlist
+entries so older installs still resolve. All community/download links to the upstream
+project (Fluxer, Ko-fi, mirror host) were removed from UI, README and templates.
+
+Portable single-folder fix: upstream's portable mode only engaged when a
+`launcher-config.json` sat beside the exe — a file the shipped ZIP never contained — so
+a fresh extract fell back to `%APPDATA%\app.skuza.vodka` (multi-GB scatter). Nyxie makes
+the executable folder the unconditional base (config, `cache\`, `data\`, `logs\`,
+`webview\`, `temp\` and runtime downloads all hang off it) and rebases path pointers
+stored by older non-portable runs. Documented exceptions that cannot live in the folder:
+driver-owned stores (NVIDIA shader cache, NVAPI profile) and the external game folder
+itself; the engine run standalone without the launcher still defaults to
+`%LOCALAPPDATA%\larp`, so always launch via Nyxie Launcher.
+
+Ports carried over from the old Nyxie v5 line after equivalence audit (everything else
+already existed in Vodka in equal or better form and was not duplicated):
+- XeSS responsive-mask forwarding (mask passed when the first dispatch carries a host
+  copy, with build/init fallback to maskless so upscaling never hard-fails).
+- Reactive-mask diagnostic counters in the FSR and XeSS report lines.
+- f16 launcher reachability (explicit env; engine default is live).
+- PC Setup additions: fixed-pagefile detection note, numeric shader-heap readout,
+  incomplete shader-pack detection.
+- First-run device-profile seeding for the reference rig (i5-12400F / RTX 3060
+  12 GB / 1440p: DLSS Quality preset K effective, RT reduced via the four `rt_*`
+  shadow fields, texture -1, cap 20, draw/crowd/traffic 50%, lod/grass 0.25,
+  subrender 6, FG 2x). Note: this seeding was removed again in 5.0.1 — defaults are
+  neutral upstream since then; existing user `settings.ini` files were never touched
+  by any version.
+
+Verification at 5.0.0 release: engine workspace 807 tests passed, launcher backend
+37 passed, frontend `tsc`+`vite` clean, packager BUILD_ID assertions green, ZIP
+CRC-clean with both executables carrying the build id.
 
 ## 0.6.3 - First menu input and reflections
 
