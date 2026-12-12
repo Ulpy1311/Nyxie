@@ -52,7 +52,7 @@ const RECORD: usize = 32;
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, UI/presentation toggles, stall and crash
 /// diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 52] = [
+const RUNTIME_ONLY: &[&str] = &[
     "LARP_UPLOAD_ARENA_SHARED",
     "LARP_UPLOAD_ARENA_AHEAD",
     "LARP_HEAP_GROW_ONE",
@@ -93,8 +93,29 @@ const RUNTIME_ONLY: [&str; 52] = [
     "LARP_GAME_LANGUAGE",
     "LARP_WEATHER_FIX",
     "LARP_VSYNC",
-    "LARP_TEARING",
+    "LARP_NO_TEARING",
+    "LARP_PERF_OVERLAY",
+    "LARP_OVERLAY_THEME",
+    "LARP_DLSS_PRESET",
+    "LARP_XESS_FG",
+    // Input and prompts. Keep these exact so an unrelated new switch
+    // still participates in the identity by default.
     "LARP_MOUSE_RAW_THREAD",
+    "LARP_INPUT_SCRIPT",
+    "LARP_PROMPTS",
+    "LARP_MNK_BINDINGS",
+    "LARP_DS_TRIGGERS",
+    "LARP_DS_TRIGGER_STRENGTH",
+    "LARP_DS_TRIGGER_RUMBLE",
+    "LARP_DS_HAPTICS",
+    "LARP_DS_LIGHTBAR",
+    "LARP_DS_TOUCHPAD",
+    "LARP_DS_SDL",
+    // Store entitlements, the DirectStorage cap and queue/thread layout.
+    "LARP_OWNED",
+    "LARP_DSTORAGE_CACHE_GB",
+    "LARP_SUBRENDER_WORKERS",
+    "LARP_ASYNC_COMPUTE",
     "LARP_HEAP_DIRECT",
     "LARP_OBJECT_DIRECT",
     "LARP_BARRIER_MERGE",
@@ -657,12 +678,39 @@ mod tests {
             "LARP_KEEP_WORLD_LOAD", "LARP_QUAD_PREWARM", "LARP_QUAD_VARIANT_WAIT", "LARP_PIPELINE_BLOBS_MEMORY_MB",
             "LARP_PIPELINE_WAIT_MS", "LARP_PIPELINE_HOLD_PRIORITY", "LARP_WORKER_STACK_MB", "LARP_LOG",
             "LARP_LOG_FILE", "LARP_CARD_TIMES", "LARP_WARM_MANIFEST", "LARP_HIDE_PIPELINE_BANNER",
-            "LARP_GAME_LANGUAGE", "LARP_WEATHER_FIX", "LARP_VSYNC", "LARP_TEARING", "larp_log", "PATH", "LARPX",
+            "LARP_GAME_LANGUAGE", "LARP_WEATHER_FIX", "LARP_VSYNC", "LARP_NO_TEARING", "larp_log", "PATH", "LARPX",
             "LARP_SHADER_REPLACE", "VKD3D_CONFIG", "LARP_PRELOADX", "Larp_Pipeline_Blobs",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();
         assert_eq!(names, [&b"LARP_PRELOADX"[..], b"LARP_SHADER_REPLACE", b"Larp_Pipeline_Blobs", b"VKD3D_CONFIG"]);
+    }
+
+    #[test]
+    fn runtime_changes_reuse_entries_but_description_inputs_do_not() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        let with = |key: &str| {
+            let mut changed = base.clone();
+            changed.env.extend(blob_env([(OsString::from(key), OsString::from("1"))].into_iter()));
+            decode(&bytes, &changed.identity())
+        };
+        for key in [
+            "LARP_NO_TEARING", "LARP_PERF_OVERLAY", "LARP_OVERLAY_THEME", "LARP_DLSS_PRESET",
+            "LARP_XESS_FG", "Larp_Input_Script", "LARP_PROMPTS", "LARP_MNK_BINDINGS", "LARP_DS_TRIGGERS",
+            "LARP_DS_TRIGGER_STRENGTH", "LARP_DS_TRIGGER_RUMBLE", "LARP_DS_HAPTICS", "LARP_DS_LIGHTBAR",
+            "LARP_DS_TOUCHPAD", "LARP_DS_SDL", "LARP_OWNED", "LARP_DSTORAGE_CACHE_GB", "LARP_SUBRENDER_WORKERS",
+            "LARP_ASYNC_COMPUTE",
+        ] {
+            let entries = with(key).unwrap_or_else(|| panic!("{key} invalidated the manifest"));
+            assert_eq!(entries.get(&name(1)), Some(&name(2)));
+        }
+        for key in [
+            "LARP_INPUT_SCRIPT_2", "LARP_DS_UNKNOWN", "LARP_MIP_BIAS", "LARP_SHADER_REPLACE", "LARP_DLSS_INT8",
+            "LARP_MFG_UNLOCKER", "LARP_RT", "VKD3D_CONFIG",
+        ] {
+            assert!(with(key).is_none(), "{key} must stay in the identity");
+        }
     }
 
     #[test]
