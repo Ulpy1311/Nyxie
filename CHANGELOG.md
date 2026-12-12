@@ -1,5 +1,26 @@
 # Changelog
 
+## 5.0.2 - Vodka v0.6.3 update: first-menu input, DLSS reflections, smoother aiming
+
+Nyxie 5.0.2 carries the upstream Vodka v0.6.2 + v0.6.3 changes (entries below), merged onto
+the Nyxie 5.0.1 tree with all Nyxie customizations preserved: portable single-folder layout,
+runtimes under `bin\`, verify-only Prepare Shaders, English + Indonesian launcher only
+(now with Windows-language auto-detection between the two), updater stays disabled
+(serba manual), installer stays opt-in.
+
+- First menu accepts keyboard, mouse and controller input while startup pipelines compile
+  (supported builds); loading still waits for queued graphics before gameplay.
+- Restored 16-pixel alignment for scaled DLSS (striped reflections fixed); Native DLAA is
+  experimental on Series S up to 2560x1440 with a Quality fallback, and DLSS preview/F9
+  show the actual render sizes.
+- Smoother aiming/zoom (decoded-texture cache, burst-contention removal in view/descriptor
+  lanes), texture-streaming and memory fixes, launcher save imports are staged with
+  backup + rollback, PC Setup counts pagefiles across drives, crash notices keep GPU
+  error codes, and saved keyboard bindings reload while playing.
+- Shader translation cache is preserved from 5.0.1: the one upstream token change that
+  would have renamed every cache key was deliberately not taken, so existing prepared
+  shaders stay hits (the warm pipeline list still refreshes once for the new executable).
+
 ## 5.0.1 - Runtime folders under bin\, Prepare Shaders verify-only, English + Indonesian only
 
 - Downloaded runtimes now install into `bin\` beside the launcher (`bin\dlss`, `bin\fsr`,
