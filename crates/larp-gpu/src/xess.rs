@@ -110,6 +110,9 @@ const SUCCESS: i32 = 0;
 const HIGH_RES_MV: u32 = 1 << 0;
 const INVERTED_DEPTH: u32 = 1 << 1;
 const EXPOSURE_SCALE_TEXTURE: u32 = 1 << 2;
+/// `XESS_INIT_FLAG_RESPONSIVE_PIXEL_MASK` (Nyxie port: the title's reactive
+/// mask is forwarded when the first dispatch already carries a host copy).
+const RESPONSIVE_PIXEL_MASK: u32 = 1 << 3;
 const LDR_INPUT_COLOR: u32 = 1 << 6;
 const JITTERED_MV: u32 = 1 << 7;
 const ENABLE_AUTOEXPOSURE: u32 = 1 << 8;
@@ -166,6 +169,10 @@ static DESTROYED: AtomicU64 = AtomicU64::new(0);
 static EVALUATED: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
 static SKIPPED: AtomicU64 = AtomicU64::new(0);
+/// Reactive-mask dispatches: the title named a mask with a host copy, and
+/// naming one without any host copy.
+static REACTIVE_NAMED: AtomicU64 = AtomicU64::new(0);
+static REACTIVE_UNNAMED: AtomicU64 = AtomicU64::new(0);
 
 /// The library's file name.
 const LIBRARY: &str = "libxess.dll";
@@ -465,6 +472,7 @@ pub(crate) struct Dispatch {
     pub depth: This,
     pub vectors: This,
     pub exposure: This,
+    pub responsive: This,
     pub output: This,
     pub jitter: [f32; 2],
     pub vectors_scale: [f32; 2],
@@ -532,11 +540,30 @@ pub(crate) fn dispatch(
         return Err(());
     };
     let exposure = crate::dlss::input_resource(list, d.exposure);
+    let responsive = crate::dlss::input_resource(list, d.responsive);
+    if !d.responsive.is_null() {
+        if responsive.is_some() {
+            REACTIVE_NAMED.fetch_add(1, Relaxed);
+        } else {
+            REACTIVE_UNNAMED.fetch_add(1, Relaxed);
+        }
+    }
     let mut s = runtime.state.lock().unwrap_or_else(|e| e.into_inner());
     let flags = match s.initialised {
         Some(flags) => flags,
         None => {
-            let flags = init_flags(ctx.flags, exposure.is_some());
+            let mut flags = init_flags(ctx.flags, exposure.is_some());
+            if responsive.is_some() {
+                flags |= RESPONSIVE_PIXEL_MASK;
+                // The create-time pipeline build used the predicted flags
+                // without the mask bit; build for these flags before init.
+                // SAFETY: a context the runtime made, no pipeline library.
+                let built = unsafe { (api.build)(runtime.handle, std::ptr::null_mut(), true, flags) };
+                if built < SUCCESS {
+                    once_failed("building pipelines for the responsive mask", built);
+                    return Err(());
+                }
+            }
             let params = InitParams {
                 output: ctx.output,
                 quality: ctx.quality,
@@ -567,6 +594,7 @@ pub(crate) fn dispatch(
                 init_flags = format_args!("{flags:#x}"),
                 exposure_texture = flags & EXPOSURE_SCALE_TEXTURE != 0,
                 auto_exposure = flags & ENABLE_AUTOEXPOSURE != 0,
+                responsive_mask = flags & RESPONSIVE_PIXEL_MASK != 0,
                 result = %result_name(result),
                 "XeSS: context initialised"
             );
@@ -609,12 +637,25 @@ pub(crate) fn dispatch(
     } else {
         std::ptr::null_mut()
     };
+    if responsive.is_some() && flags & RESPONSIVE_PIXEL_MASK == 0 {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::warn!(
+                "XeSS: a dispatch carries a responsive mask, but the context was initialised without one \
+                 (the first dispatch had none); the mask is not passed (said once; counted)"
+            );
+        }
+    }
     let params = ExecuteParams {
         color: color.as_raw(),
         velocity: vectors.as_raw(),
         depth: depth.as_raw(),
         exposure_scale: exposure_texture,
-        responsive_mask: std::ptr::null_mut(),
+        responsive_mask: if flags & RESPONSIVE_PIXEL_MASK != 0 {
+            responsive.as_ref().map_or(std::ptr::null_mut(), |m| m.as_raw())
+        } else {
+            std::ptr::null_mut()
+        },
         output: output.as_raw(),
         jitter,
         exposure: 1.0,
@@ -653,13 +694,15 @@ pub(crate) fn report(frames: f64) -> String {
     let per = |v: &AtomicU64| v.swap(0, Relaxed) as f64 / frames;
     format!(
         "XeSS {:.2} executed, {:.2} failed, {:.2} with nothing recorded; since the start {} contexts made, {} \
-         destroyed, {} refused",
+         destroyed, {} refused; {} dispatches with a responsive-mask host copy, {} naming one with none",
         per(&EVALUATED),
         per(&FAILED),
         per(&SKIPPED),
         CREATED.load(Relaxed),
         DESTROYED.load(Relaxed),
         REFUSED.load(Relaxed),
+        REACTIVE_NAMED.load(Relaxed),
+        REACTIVE_UNNAMED.load(Relaxed),
     )
 }
 

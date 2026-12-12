@@ -329,18 +329,12 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             updater::cleanup_old_launcher();
-            let user_data = Path::new("F:/UserData");
-            let portable = std::env::current_exe()
+            // Nyxie is portable: every writable path hangs off the folder the
+            // launcher was started from, never the per-user app-data dirs.
+            let base = std::env::current_exe()
                 .ok()
                 .and_then(|exe| exe.parent().map(Path::to_owned))
-                .filter(|dir| dir.join("launcher-config.json").is_file());
-            let base = if let Some(dir) = portable {
-                dir
-            } else if user_data.is_dir() {
-                user_data.join("larp-launcher")
-            } else {
-                app.path().app_config_dir()?
-            };
+                .unwrap_or_else(|| PathBuf::from("."));
             let webview_data = base.join("webview");
             fs::create_dir_all(&webview_data)?;
             app.manage(Launcher {

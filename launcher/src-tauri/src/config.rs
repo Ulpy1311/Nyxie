@@ -62,6 +62,7 @@ pub struct LaunchOptions {
     pub allow_tearing: bool,
     pub vsync: bool,
     pub async_compute: bool,
+    pub f16_native: bool,
     pub weather_fix: bool,
     pub ds_triggers: bool,
     pub ds_trigger_strength: String,
@@ -87,7 +88,7 @@ impl Default for LaunchOptions {
             dlss_int8: "off".into(),
             rt: "hardware".into(),
             mip_bias: None,
-            subrender_workers: 8,
+            subrender_workers: 6,
             lazy_pipelines: false,
             perf_overlay: false,
             hide_pipeline_banner: false,
@@ -97,6 +98,7 @@ impl Default for LaunchOptions {
             allow_tearing: true,
             vsync: false,
             async_compute: true,
+            f16_native: true,
             weather_fix: false,
             ds_triggers: true,
             ds_trigger_strength: "strong".into(),
@@ -200,14 +202,9 @@ impl Config {
                 PathBuf::new()
             }
         });
-        let data_dir = from_env("LARP_DATA_DIR").unwrap_or_else(|| {
-            let packaged = game_dir.join("data");
-            if packaged.is_absolute() && packaged.is_dir() {
-                packaged
-            } else {
-                base.join("data")
-            }
-        });
+        // Portable: saves and settings always default into the launch folder,
+        // never into the (external) game folder.
+        let data_dir = from_env("LARP_DATA_DIR").unwrap_or_else(|| base.join("data"));
         Self {
             paths: Paths {
                 game_dir,
@@ -231,6 +228,25 @@ impl Config {
                     .ok()
                     .and_then(|exe| exe.parent().map(Path::to_owned));
                 let mut dirty = migrate_core_exe(&mut config.paths, beside.as_deref());
+                // Portable rebase: a config written by a non-portable run points
+                // cache/data at the old per-user folders; move those defaults
+                // back beside the launcher. Deliberate custom paths elsewhere
+                // (any other parent) are left alone.
+                if let Some(beside) = beside.as_deref() {
+                    for slot in [&mut config.paths.cache_dir, &mut config.paths.data_dir] {
+                        let name = slot.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                        let parent =
+                            slot.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or_default();
+                        if slot.is_absolute()
+                            && !slot.starts_with(beside)
+                            && (parent == "app.skuza.vodka" || parent == "larp-launcher")
+                            && (name == "cache" || name == "data")
+                        {
+                            *slot = beside.join(name);
+                            dirty = true;
+                        }
+                    }
+                }
                 let clamped = config.launch.subrender_workers.clamp(5, 8);
                 if clamped != config.launch.subrender_workers {
                     config.launch.subrender_workers = clamped;

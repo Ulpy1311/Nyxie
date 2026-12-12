@@ -280,6 +280,39 @@ fn is_managed_larp_env(upper_name: &str) -> bool {
             .any(|key| key.eq_ignore_ascii_case(upper_name))
 }
 
+/// Nyxie first-run game settings for the reference rig (i5-12400F,
+/// RTX 3060 12 GB, 1440p): the cuts proven stable there. Seeded only when
+/// no settings.ini exists yet, and before the first Play command is
+/// prepared (prepare reads frame_generator from the file), so an existing
+/// file — the user's own choices — is never overwritten.
+fn seed_first_run_settings(data_dir: &Path) -> Result<()> {
+    if crate::settings::path(data_dir).exists() {
+        return Ok(());
+    }
+    let seed: crate::settings::Values = crate::settings::Values::from([
+        ("upscaler".into(), "dlss".into()),
+        ("upscaler_mode".into(), "quality".into()),
+        ("frame_rate".into(), "20".into()),
+        ("frame_generation".into(), "2x".into()),
+        ("frame_generator".into(), "dlss".into()),
+        ("reflex".into(), "boost".into()),
+        ("texture_detail".into(), "1 level down".into()),
+        ("draw_scale".into(), "50%".into()),
+        ("crowd_density".into(), "50%".into()),
+        ("traffic_density".into(), "50%".into()),
+        ("lod_scale".into(), "0.25".into()),
+        ("grass_lod".into(), "0.25".into()),
+        // Reduced-equivalent RT: the four shadow fields Nyxie's
+        // ray_tracing=reduced forced to their lowest values.
+        ("rt_directional_shadows".into(), "low".into()),
+        ("rt_local_shadows".into(), "low".into()),
+        ("rt_lod_light_shadows".into(), "off".into()),
+        ("rt_dynamic_shadows".into(), "off".into()),
+    ]);
+    crate::settings::save(data_dir, &seed)?;
+    Ok(())
+}
+
 fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> {
     let paths = &config.paths;
     ensure!(
@@ -302,6 +335,11 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         }
     }
     child.env("LARP_LOG", "info").env("NO_COLOR", "1");
+    // Keep vendor scratch inside the launch folder: NGX writes its data
+    // folder under std::env::temp_dir() (see larp-gpu dlss.rs).
+    let temp_dir = root.join("temp");
+    let _ = fs::create_dir_all(&temp_dir);
+    child.env("TEMP", &temp_dir).env("TMP", &temp_dir);
     if kind == Kind::Profile {
         return Ok(child);
     }
@@ -366,20 +404,20 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     let bindings_file = if !paths.bindings.as_os_str().is_empty() {
         Some(paths.bindings.clone())
     } else {
-        let candidate = paths.game_dir.join("bindings.ini");
-        if candidate.is_file() {
-            Some(candidate)
-        } else if crate::bindings::save(&candidate, crate::bindings::Bindings::default()).is_ok() {
-            Some(candidate)
+        // New files go to the launch folder's data dir; an existing
+        // bindings.ini in the game folder is still honoured when present.
+        let local = paths.data_dir.join("bindings.ini");
+        let game_file = paths.game_dir.join("bindings.ini");
+        if local.is_file() {
+            Some(local)
+        } else if game_file.is_file() {
+            Some(game_file)
+        } else if crate::bindings::save(&local, crate::bindings::Bindings::default()).is_ok() {
+            Some(local)
+        } else if crate::bindings::save(&game_file, crate::bindings::Bindings::default()).is_ok() {
+            Some(game_file)
         } else {
-            let fallback = paths.data_dir.join("bindings.ini");
-            if fallback.is_file()
-                || crate::bindings::save(&fallback, crate::bindings::Bindings::default()).is_ok()
-            {
-                Some(fallback)
-            } else {
-                None
-            }
+            None
         }
     };
     if let Some(bindings) = bindings_file {
@@ -473,6 +511,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if !launch.async_compute {
         child.env("LARP_ASYNC_COMPUTE", "0");
     }
+    // Always explicit: the engine treats an unset LARP_F16_NATIVE as live,
+    // so leaving it unset would silently override an "off" choice here.
+    child.env("LARP_F16_NATIVE", if launch.f16_native { "1" } else { "0" });
     if launch.weather_fix {
         child.env("LARP_WEATHER_FIX", "1");
     }
@@ -632,6 +673,9 @@ impl Runner {
         ensure!(active.kind.is_none(), "An operation is already running");
         config.validate()?;
         let root = runtime_dir(&config.paths.larp_exe)?;
+        if kind == Kind::Play {
+            seed_first_run_settings(&config.paths.data_dir)?;
+        }
         let first = prepare_command(&config, &root, kind)?;
         if kind == Kind::Play {
             settings::save(&config.paths.data_dir, &changes)?;
@@ -1039,6 +1083,23 @@ fn diagnose_cpp_exception(kind: Kind, crash_tail: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_run_settings_seed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        seed_first_run_settings(dir.path()).unwrap();
+        let loaded = crate::settings::load(dir.path()).unwrap();
+        assert_eq!(loaded.get("upscaler_mode").map(String::as_str), Some("quality"));
+        assert_eq!(loaded.get("frame_rate").map(String::as_str), Some("20"));
+        assert_eq!(loaded.get("rt_dynamic_shadows").map(String::as_str), Some("off"));
+        assert_eq!(loaded.get("texture_detail").map(String::as_str), Some("1 level down"));
+        // A second call must not overwrite the user's own file.
+        let path = crate::settings::path(dir.path());
+        std::fs::write(&path, "[picture]\r\nframe_rate = 60\r\n").unwrap();
+        seed_first_run_settings(dir.path()).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("frame_rate = 60"), "{text}");
+    }
 
     #[test]
     fn cpp_exceptions_show_what_was_thrown() {

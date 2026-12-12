@@ -172,6 +172,10 @@ static REFUSED: AtomicU64 = AtomicU64::new(0);
 static EVALUATED: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
 static SKIPPED: AtomicU64 = AtomicU64::new(0);
+/// Reactive-mask dispatches (resource 4): the title named a mask with a
+/// host copy, and naming one without any host copy.
+static REACTIVE_NAMED: AtomicU64 = AtomicU64::new(0);
+static REACTIVE_UNNAMED: AtomicU64 = AtomicU64::new(0);
 
 /// The runtime's messages, the first 50.
 unsafe extern "C" fn message(kind: u32, text: *const u16) {
@@ -363,6 +367,13 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
                 _ => crate::dlss::input_resource(list, named[i]),
             })
             .collect();
+        if !named[4].is_null() {
+            if host[4].is_some() {
+                REACTIVE_NAMED.fetch_add(1, Relaxed);
+            } else {
+                REACTIVE_UNNAMED.fetch_add(1, Relaxed);
+            }
+        }
         let missing: Vec<usize> = REQUIRED.into_iter().chain([OUTPUT]).filter(|&i| host[i].is_none()).collect();
         let mut result = None;
         if missing.is_empty() {
@@ -441,12 +452,15 @@ pub(crate) fn report(frames: f64) -> String {
     let per = |v: &AtomicU64| v.swap(0, Relaxed) as f64 / frames;
     format!(
         "FSR {:.2} dispatched, {:.2} failed, {:.2} with nothing recorded (no host list, resource or context); since \
-         the start {} contexts made, {} destroyed, {} refused",
+         the start {} contexts made, {} destroyed, {} refused; {} dispatches with a reactive-mask host copy, {} \
+         naming one with none",
         per(&EVALUATED),
         per(&FAILED),
         per(&SKIPPED),
         CREATED.load(Relaxed),
         DESTROYED.load(Relaxed),
         REFUSED.load(Relaxed),
+        REACTIVE_NAMED.load(Relaxed),
+        REACTIVE_UNNAMED.load(Relaxed),
     )
 }

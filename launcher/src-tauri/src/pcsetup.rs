@@ -248,6 +248,24 @@ fn parse_pagefile(data: &str) -> Pagefile {
     Pagefile::Custom(largest)
 }
 
+/// The fixed size when every entry pins initial == maximum (for example a
+/// fixed 16 GB pagefile); None for managed, growing or mixed entries.
+fn fixed_pagefile_mb(data: &str) -> Option<u64> {
+    let mut fixed = None;
+    for entry in data.split(r"\0").map(str::trim).filter(|e| !e.is_empty()) {
+        let sizes: Vec<u64> = entry.split_whitespace().skip(1).filter_map(|p| p.parse().ok()).collect();
+        if sizes.len() < 2 || sizes[0] == 0 || sizes[0] != sizes[1] {
+            return None;
+        }
+        match fixed {
+            None => fixed = Some(sizes[0]),
+            Some(prev) if prev != sizes[0] => return None,
+            _ => {}
+        }
+    }
+    fixed
+}
+
 fn extract_drive(entry: &str) -> Option<String> {
     let trimmed = entry.trim().trim_start_matches(r"\??\");
     let bytes = trimmed.as_bytes();
@@ -328,7 +346,11 @@ fn check_pagefile(facts: &Facts) -> Check {
             }
         }
         Some(Pagefile::Custom(mb)) if mb >= wanted_mb => {
-            Check::new("pagefile", title, Status::Ok, format!("Custom, up to {} GB.", mb / 1024))
+            let note = match raw.as_deref().and_then(fixed_pagefile_mb) {
+                Some(16384) => " Fixed at 16 GB (the Nyxie profile).",
+                _ => "",
+            };
+            Check::new("pagefile", title, Status::Ok, format!("Custom, up to {} GB.{note}", mb / 1024))
         }
         Some(Pagefile::Custom(mb)) => Check::new(
             "pagefile",
@@ -405,9 +427,18 @@ fn check_nvprofile(facts: &Facts, exe: &Path, root: &Path) -> Option<Check> {
         return None;
     }
     let title = "NVIDIA shader cache profile";
-    let code = command(exe).current_dir(root).arg("nvprofile").status().ok()?.code();
+    let output = command(exe).current_dir(root).arg("nvprofile").output().ok()?;
+    let code = output.status.code();
+    // The engine prints the setting's DWORD (`0x001ABC0F = 0x........`); show
+    // it numerically instead of only the exit code.
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let heap = stdout
+        .rsplit("= 0x")
+        .next()
+        .and_then(|hex| u32::from_str_radix(hex.trim_start_matches(|c: char| !c.is_ascii_hexdigit()).split(|c: char| !c.is_ascii_hexdigit()).next()?, 16).ok());
+    let heap_text = heap.map(|v| format!(" ({v:#010x})")).unwrap_or_default();
     Some(match code {
-        Some(0) => Check::new("nvprofile", title, Status::Ok, "The driver's shader heap is raised for vodka.exe (fewer 0x887A0005 device resets)."),
+        Some(0) => Check::new("nvprofile", title, Status::Ok, format!("The driver's shader heap is raised for vodka.exe{heap_text} (fewer 0x887A0005 device resets).")),
         Some(2) => Check::new("nvprofile", title, Status::Warn, "The driver's shader heap is at its default 512 MB: 8 GB cards can hit 0x887A0005 device resets.")
             .fix("Apply NVIDIA profile", true, false),
         _ => Check::new("nvprofile", title, Status::Info, "Could not be checked."),
@@ -527,6 +558,29 @@ pub fn audit_shader_replace(dir: &Path) -> ShaderPackAudit {
     audit
 }
 
+/// Replacement stems no longer shipped. Mirrors `RETIRED` in
+/// `crates/larp-gpu/src/shader_replace.rs` (keep in sync): the release
+/// packaging excludes them, so they must not count as missing below.
+const RETIRED_STEMS: &[&str] = &[
+    "adc5c689b0552cc2.mesh",
+    "89a622617919c92a.mesh",
+    "a6a6702e5c2a8ba9.mesh",
+    "b7a81f5b96f4ca93.mesh",
+    "64ea0f3428db6a24.pixel",
+    "6539386abadf88c7.pixel",
+    "43e24028d4a1faef.pixel",
+    "43fc2af1f70920f1.pixel",
+    "456f02b52910aabc.pixel",
+    "e732a8b4bea4c0dd.vertex",
+    "1d7b30217b395cd8.vertex",
+    "23f70fe3863757dc.vertex",
+    "25ebc92075b62822.vertex",
+    "72c739b61097456d.vertex",
+    "f841ad74ec6e7367.mesh",
+    "5bd95fdec765c0d6.mesh",
+    "6697dff15287e544.compute",
+];
+
 fn check_shader_replace(config: &Config, root: &Path) -> Check {
     let title = "Shader replacements";
     let Some(dir) = resolve_shader_replace_dir(config, root) else {
@@ -567,6 +621,28 @@ fn check_shader_replace(config: &Config, root: &Path) -> Check {
             title,
             Status::Bad,
             "The shader-replace folder has no VODKA shader files. Re-extract shader-replace from vodka-win64.zip.",
+        );
+    }
+    let missing: Vec<&str> = SHIPPED_SHADERS
+        .iter()
+        .copied()
+        .filter(|name| {
+            !RETIRED_STEMS
+                .iter()
+                .any(|stem| name.strip_prefix(stem).is_some_and(|rest| rest.starts_with('.')))
+                && !dir.join(name).is_file()
+        })
+        .collect();
+    if !missing.is_empty() && !audit.is_source_tree {
+        return Check::new(
+            "shaders",
+            title,
+            Status::Warn,
+            format!(
+                "Shader pack incomplete: {} shipped file(s) missing (first: {}). Re-extract shader-replace from vodka-win64.zip.",
+                missing.len(),
+                missing[0]
+            ),
         );
     }
     Check::new(

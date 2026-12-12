@@ -230,8 +230,27 @@ fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
+/// Nyxie has no release host of its own yet: never offer an upstream
+/// release over a Nyxie install. Set a Nyxie owner/repo in [`REPO`] (and
+/// the mirror URLs) and flip this to re-enable.
+const UPDATES_ENABLED: bool = false;
+
 /// The latest release, from GitHub or, when GitHub fails, from the mirror.
 pub fn check() -> Result<UpdateInfo> {
+    if !UPDATES_ENABLED {
+        return Ok(UpdateInfo {
+            current_version: CURRENT_VERSION.to_owned(),
+            latest_version: CURRENT_VERSION.to_owned(),
+            update_available: false,
+            release_name: format!("Nyxie v{CURRENT_VERSION}"),
+            release_url: String::new(),
+            notes: String::new(),
+            asset_url: None,
+            asset_size: None,
+            checksums_url: None,
+            source: "disabled".to_owned(),
+        });
+    }
     match check_source(Source::GitHub) {
         Ok(info) => Ok(info),
         Err(github) => check_source(Source::Mirror).map_err(|mirror| {
@@ -377,9 +396,8 @@ fn download_verified_zip(
         ensure!(len <= MAX_RELEASE_ZIP, "Update archive exceeds size limit");
     }
 
-    let mut temp = NamedTempFile::new_in(dir)
-        .or_else(|_| NamedTempFile::new())
-        .context("Creating temporary download file")?;
+    // No system-temp fallback: the download stays in the install folder.
+    let mut temp = NamedTempFile::new_in(dir).context("Creating temporary download file")?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     let mut downloaded = 0u64;
@@ -608,25 +626,19 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
 }
 
 /// Download, SHA-256 verify, extract, self-replace, and relaunch VODKA from the latest GitHub Release.
-pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Result<UpdateInfo> {
+pub fn install_and_restart(app: &AppHandle, base: &Path, _core_exe: &Path) -> Result<UpdateInfo> {
     let info = check()?;
     if !info.update_available {
         bail!("VODKA v{} is already up to date", info.current_version);
     }
 
     let current_exe = std::env::current_exe().context("Locating current launcher executable")?;
-    let install_dir = if !core_exe.as_os_str().is_empty() {
-        core_exe
-            .parent()
-            .map(Path::to_owned)
-            .or_else(|| current_exe.parent().map(Path::to_owned))
-            .context("Could not determine VODKA install directory")?
-    } else {
-        current_exe
-            .parent()
-            .map(Path::to_owned)
-            .context("Could not determine VODKA install directory")?
-    };
+    // Portable layout: an update only ever replaces files beside this
+    // launcher, never a divergent folder a configured core path points at.
+    let install_dir = current_exe
+        .parent()
+        .map(Path::to_owned)
+        .context("Could not determine VODKA install directory")?;
 
     let client = http_client(Duration::from_secs(300))?;
     let temp = match download_verified_zip(app, &client, &info, &install_dir) {
