@@ -656,7 +656,7 @@ function getPageTitleHtml(): string {
   if (tab !== 'Play') return esc(t(tab))
   if (process?.active && process.kind === 'play') return 'Playing <b>GTA VI</b>'
   if (process?.active && process.kind === 'shaders') return esc(t('Prepare Shaders'))
-  if (!ready) return 'Set up <b>VODKA</b>'
+  if (!ready) return 'Set up <b>Nyxie</b>'
   return esc(t('Ready to play'))
 }
 
@@ -664,8 +664,8 @@ function getTopbarSubtitle(): string {
   switch (tab) {
     case 'Play':
       return ready
-        ? `VODKA v${boot?.appVersion ?? ''} · Quick settings save automatically and apply when the game starts.`
-        : 'Two steps: point VODKA at the game and at vodka.exe. Everything else is set up for you.'
+        ? `Nyxie v${boot?.appVersion ?? ''} · Quick settings save automatically and apply when the game starts.`
+        : 'Two steps: point Nyxie at the game and at nyxie.exe. Everything else is set up for you.'
     case 'Setup':
       return 'Checks your PC for the usual causes of crashes and low FPS, and fixes them in one click.'
     case 'Settings':
@@ -1058,7 +1058,7 @@ function renderFirstRunSetup(): string {
         <li class="setup-step ${step2Done ? 'done' : step1Done ? 'now' : ''}">
           <span class="step-num">${step2Done ? icons.check : '2'}</span>
           <div class="step-copy">
-            <strong>Locate vodka.exe</strong>
+            <strong>Locate nyxie.exe</strong>
             <small class="${pathStates.larpExe.state === 'error' ? 'bad' : ''}">${esc(
               step2Done ? config.paths.larpExe : pathStates.larpExe.state === 'error' ? pathStates.larpExe.detail : 'Found automatically when placed beside the launcher',
             )}</small>
@@ -1849,7 +1849,7 @@ function renderAppearanceSection(): string {
             <div class="setting-label-row">
               <label class="setting-label" for="launcher-language">${esc(t('Launcher Language'))}</label>
             </div>
-            <p class="setting-desc">${esc(t('Changes the language of the VODKA launcher interface.'))}</p>
+            <p class="setting-desc">${esc(t('Changes the language of the Nyxie launcher interface.'))}</p>
           </div>
           <div class="setting-control-cell wide">${langSelectHtml}</div>
         </div>
@@ -1867,7 +1867,7 @@ function renderAppearanceSection(): string {
             <div class="setting-label-row">
               <span class="setting-label">${esc(t('Color Theme'))}</span>
             </div>
-            <p class="setting-desc">${esc(t('Applies to the VODKA launcher and all in-game overlays (F9 performance HUD, F10 menu, pipeline progress). Default: Ember.'))}</p>
+            <p class="setting-desc">${esc(t('Applies to the Nyxie launcher and all in-game overlays (F9 performance HUD, F10 menu, pipeline progress). Default: Ember.'))}</p>
           </div>
           <div class="setting-control-cell">
             <div class="theme-presets-inline">${chips}</div>
@@ -2221,7 +2221,7 @@ function drawSettingsTabContent(): void {
               <div class="setting-label-row">
                 <span class="setting-label">NVIDIA Driver Shader Profile</span>
               </div>
-              <p class="setting-desc">Applies NVIDIA driver profile tweaks via <code>vodka nvprofile</code> (may ask for admin rights).</p>
+              <p class="setting-desc">Applies NVIDIA driver profile tweaks via <code>nyxie nvprofile</code> (may ask for admin rights).</p>
             </div>
             <div class="setting-control-cell">
               <button type="button" class="btn sm" data-process="profile">${icons.spark}<span>Apply NV Profile</span></button>
@@ -2465,7 +2465,7 @@ function renderRuntimes(): string {
             </article>`
         })
         .join('')
-    : `<div class="empty-state">${runtimeLoading ? 'Verifying local runtime SHA-256 digests…' : 'Configure vodka.exe first to inspect runtimes.'}</div>`
+    : `<div class="empty-state">${runtimeLoading ? 'Verifying local runtime SHA-256 digests…' : 'Configure nyxie.exe first to inspect runtimes.'}</div>`
 
   return `
     <div class="runtimes-stack">
@@ -2479,7 +2479,7 @@ function renderRuntimes(): string {
             </span>
           </div>
           <div class="runtimes-dir">
-            <span class="runtimes-dir-text" title="${esc(root || 'Not configured')}">${esc(root || 'Configure vodka.exe to set runtime directory')}</span>
+            <span class="runtimes-dir-text" title="${esc(root || 'Not configured')}">${esc(root || 'Configure nyxie.exe to set runtime directory')}</span>
             ${root ? `<button type="button" class="btn sm icon-only ghost" data-action="copy-runtime-dir" title="Copy runtime folder path" aria-label="Copy runtime folder path">${icons.copy}</button>` : ''}
           </div>
         </div>
@@ -3462,7 +3462,7 @@ function renderSaves(): string {
         <div class="runtimes-summary-top">
           <span class="card-title">Coming from LarpCity?</span>
         </div>
-        <div class="runtimes-dir"><span class="runtimes-dir-text">Bring your story saves over. Your current VODKA saves are backed up first, never deleted.</span></div>
+        <div class="runtimes-dir"><span class="runtimes-dir-text">Bring your story saves over. Your current Nyxie saves are backed up first, never deleted.</span></div>
       </div>
       <div class="runtimes-top-actions">
         <button type="button" class="btn sm" data-action="saves-browse">${icons.folder}<span>Pick folder</span></button>
@@ -3726,7 +3726,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
 }
 
 /* ============================================================================
- * Auto-Updater (GitHub Releases, git.gtahub.st mirror)
+ * Auto-Updater (disabled until Nyxie has its own release host)
  * ============================================================================ */
 
 function drawUpdateUi(): void {
@@ -3741,10 +3741,10 @@ function drawUpdateUi(): void {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">Checking…</span>`
     } else if (updateInfo?.updateAvailable) {
       railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">Update v${esc(updateInfo.latestVersion)}</span>`
-      railBtn.title = `VODKA v${updateInfo.latestVersion} is available — click to install`
+      railBtn.title = `Nyxie v${updateInfo.latestVersion} is available — click to install`
     } else {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">Check updates</span>`
-      railBtn.title = `VODKA v${version} — check for updates (GitHub, mirror git.gtahub.st)`
+      railBtn.title = `Nyxie v${version} — check for updates`
     }
   }
 
@@ -3784,7 +3784,7 @@ function drawUpdateUi(): void {
     banner.innerHTML = `
       <div class="update-banner-head">
         <div class="update-banner-copy">
-          <strong>VODKA v${esc(updateInfo.latestVersion)} is available</strong>
+          <strong>Nyxie v${esc(updateInfo.latestVersion)} is available</strong>
           <small>Installed v${esc(updateInfo.currentVersion)}${esc(sizeText)} · Verified with SHA-256 from ${esc(updateInfo.source ?? 'GitHub')}</small>
         </div>
         <div class="update-banner-actions">
@@ -3812,7 +3812,7 @@ async function checkForUpdates(manual: boolean): Promise<void> {
     if (info.updateAvailable) {
       updateDismissed = false
     } else if (manual) {
-      setNotice(`VODKA v${info.currentVersion} is up to date.`)
+      setNotice(`Nyxie v${info.currentVersion} is up to date.`)
     }
   } catch (error) {
     if (manual) setNotice(error, true)
@@ -3825,7 +3825,7 @@ async function checkForUpdates(manual: boolean): Promise<void> {
 async function installUpdate(): Promise<void> {
   if (updateInstalling) return
   if (isBusyProcess()) {
-    setNotice('Stop VODKA before installing an update.', true)
+    setNotice('Stop Nyxie before installing an update.', true)
     return
   }
   if (runtimeBusy) {
@@ -4235,7 +4235,7 @@ function wireEvents(): void {
  * space. Design size 1040x700 = 100 %. A fixed scale can be picked in Appearance.
  * ============================================================================ */
 
-const UI_SCALE_KEY = 'vodka.uiScale'
+const UI_SCALE_KEY = 'nyxie.uiScale'
 const UI_SCALE_CHOICES: [string, string][] = [
   ['auto', 'Auto'],
   ['0.9', '90%'],
@@ -4315,14 +4315,6 @@ function syncShellTranslations(): void {
     const labelEl = document.querySelector<HTMLElement>(`#tab-${item.id} .nav-label`)
     if (labelEl) labelEl.textContent = t(item.label)
   }
-  const fluxerTitle = document.querySelector<HTMLElement>('.rail-link.fluxer strong')
-  if (fluxerTitle) fluxerTitle.textContent = t('Join Fluxer')
-  const fluxerSub = document.querySelector<HTMLElement>('.rail-link.fluxer small')
-  if (fluxerSub) fluxerSub.textContent = t('VODKA community')
-  const kofiTitle = document.querySelector<HTMLElement>('.rail-link.kofi strong')
-  if (kofiTitle) kofiTitle.textContent = t('Support VODKA')
-  const kofiSub = document.querySelector<HTMLElement>('.rail-link.kofi small')
-  if (kofiSub) kofiSub.textContent = t('Buy me a Ko-fi')
   const updateLabel = document.querySelector<HTMLElement>('#rail-update-btn .rail-update-label')
   if (updateLabel && !updateInfo?.updateAvailable && !updateInstalling) {
     updateLabel.textContent = t('Check updates')
@@ -4346,9 +4338,8 @@ function mountShell(): void {
 
       <div class="shell">
         <aside class="rail" aria-label="Launcher navigation">
-          <div class="wordmark" data-tauri-drag-region aria-label="VODKA by skuza">
-            <span class="wordmark-name" data-tauri-drag-region>VODKA</span>
-            <span class="wordmark-by" data-tauri-drag-region>by skuza</span>
+          <div class="wordmark" data-tauri-drag-region aria-label="Nyxie Launcher">
+            <span class="wordmark-name" data-tauri-drag-region>Nyxie</span>
           </div>
           <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="Primary views">
             ${TABS.map(
@@ -4366,18 +4357,8 @@ function mountShell(): void {
             ).join('')}
           </nav>
           <div class="rail-footer">
-            <div class="rail-links">
-              <button type="button" class="rail-link fluxer" data-action="open-link" data-link="fluxer" title="Join the VODKA server on Fluxer">
-                <span class="rail-link-icon">${icons.chat}</span>
-                <span class="rail-link-text"><strong>Join Fluxer</strong><small>VODKA community</small></span>
-              </button>
-              <button type="button" class="rail-link kofi" data-action="open-link" data-link="kofi" title="Support VODKA on Ko-fi">
-                <span class="rail-link-icon">${icons.kofi}</span>
-                <span class="rail-link-text"><strong>Support VODKA</strong><small>Buy me a Ko-fi</small></span>
-              </button>
-            </div>
-            <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates (GitHub, mirror git.gtahub.st)">
-              <span class="rail-update-ver">v0.2.0</span>
+            <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for updates">
+              <span class="rail-update-ver">v5.0.0</span>
               <span class="rail-update-label">Check updates</span>
             </button>
           </div>
@@ -4390,7 +4371,7 @@ function mountShell(): void {
                 <h1 class="page-title" id="topbar-title">Play</h1>
                 <p class="page-meta" id="topbar-meta"></p>
               </header>
-              <div class="update-banner" id="update-banner" role="region" aria-label="VODKA update" hidden></div>
+              <div class="update-banner" id="update-banner" role="region" aria-label="Nyxie update" hidden></div>
               <div class="notice" id="notice" role="status" hidden></div>
               <div id="pane" role="tabpanel"></div>
             </div>
@@ -4516,8 +4497,8 @@ async function main(): Promise<void> {
   // First start: open PC Setup once so new users see the recommended fixes.
   let setupSeen = true
   try {
-    setupSeen = localStorage.getItem('vodka.setupSeen') === '1'
-    localStorage.setItem('vodka.setupSeen', '1')
+    setupSeen = localStorage.getItem('nyxie.setupSeen') === '1'
+    localStorage.setItem('nyxie.setupSeen', '1')
   } catch {
     // No storage: skip the first-run jump.
   }

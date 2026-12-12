@@ -54,6 +54,7 @@ export interface LaunchOptions {
   allowTearing: boolean
   vsync: boolean
   asyncCompute: boolean
+  f16Native: boolean
   weatherFix: boolean
   dsTriggers: boolean
   dsTriggerStrength: string

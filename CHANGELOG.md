@@ -1,5 +1,14 @@
 # Changelog
 
+## 5.0.0 - Nyxie: Vodka fork, portable single-folder build, first-run device profile
+
+Nyxie 5.0.0 is a fork of Vodka v0.6.1 (see the entries below for that history), renamed and
+repackaged under the Nyxie name. The launcher is now fully portable: config, cache, data,
+logs, WebView2 profile and downloaded runtimes all stay in the folder it is launched from.
+First runs are seeded with the reference-rig profile (i5-12400F / RTX 3060 12 GB / 1440p).
+Community links to the upstream project and its update host were removed; Nyxie has no
+update server yet, so the in-app updater is disabled until it has one.
+
 ## 0.6.1 - Nightclub lighting and aiming stutter
 
 - Fixed bright blocks in nightclub fog by restoring the original lighting shader. Updates also ignore the affected file left by 0.6.0 ([#663](https://github.com/skuza-oss/vodka/issues/663), [#675](https://github.com/skuza-oss/vodka/issues/675)).

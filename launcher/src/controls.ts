@@ -19,10 +19,10 @@ export const pathFields: PathFieldMeta[] = [
   },
   {
     key: 'larpExe',
-    label: 'VODKA Core (vodka.exe)',
-    shortLabel: 'vodka.exe',
+    label: 'Nyxie Core (nyxie.exe)',
+    shortLabel: 'nyxie.exe',
     ext: 'exe',
-    help: 'Path to vodka.exe',
+    help: 'Path to nyxie.exe',
   },
   {
     key: 'dataDir',
@@ -200,6 +200,12 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'asyncCompute',
     label: 'Async Compute Queue',
     description: 'Runs compute workloads on a dedicated D3D12 compute queue for higher 1% lows. Turn Off if you experience GPU device-removed crashes on older drivers.',
+    control: 'toggle',
+  },
+  {
+    key: 'f16Native',
+    label: 'Live FP16 Shaders',
+    description: 'Translates shaders with live FP16 where the title allows it (default on). Turn off if a title shows shader artifacts; this can cost some performance.',
     control: 'toggle',
   },
   {
@@ -464,6 +470,7 @@ export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir'
 /** Advanced tuning fields moved cleanly out of everyday tabs. */
 export const advancedEngineFields: string[] = [
   'asyncCompute',
+  'f16Native',
   'lazyPipelines',
   'subrenderWorkers',
   'mipBias',
