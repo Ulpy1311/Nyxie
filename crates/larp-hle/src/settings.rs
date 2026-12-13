@@ -824,6 +824,10 @@ unsafe fn apply_draw_scale(block: *mut u8, opts: &[Opt], scale: Option<f64>) {
 /// `block` must be the title's settings block, [`BLOCK_SIZE`] bytes,
 /// writable, and not read by another thread meanwhile.
 pub unsafe fn applying(block: *mut u8) {
+    // Vibration & Haptics Strength at +0x230 in 1.0.2.1 (0..=10).
+    let strength = unsafe { block.add(0x230).cast::<u32>().read_unaligned() };
+    crate::modules::gameinput::set_feedback_strength(strength);
+
     let mut guard = state();
     let Some(s) = guard.as_mut() else { return };
     let first = !s.applied;

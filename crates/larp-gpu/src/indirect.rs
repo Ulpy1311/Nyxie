@@ -680,6 +680,81 @@ pub(crate) fn bounded(hash: &str) -> Option<Bound> {
     Some(BOUNDED.binary_search_by(|(h, _)| (*h).cmp(hash)).map_or(Bound::Unread, |i| BOUNDED[i].1))
 }
 
+const GUARDED: &[&str] = &[
+    "08e50a381bf0a55d", // RaytraceVBuffer_RayBinning_ShaderBinning_Shared
+    "0f9382de73901605", // ScreenProbes_TraceRays_BVH_Shared_ShaderBinning
+    "0fa0a1fcb90a8d21", // RaytraceVBuffer_ShaderBinning
+    "117143a278e9a631", // ScreenSpaceBentConesCheckerboard
+    "306e8053bb5c7b83", // ScreenProbes_TraceRays_RayBinning_BVH_Shared_ShaderBinning_WithFar
+    "3592426e3e9142d8", // Primary_GatherVBuffer_WithFar
+    "36f04a4ed0ad1d9b", // GatherAlphaVBuffer_WithFar
+    "381ef16494cc782d", // RaytraceVBuffer_ShaderBinning_WithFar
+    "3adb6fc86da11a5b", // ScreenProbes_TraceRays_RayBinning_BVH_Shared_ShaderBinning
+    "3d121c93c7f9a057", // GatherAlphaVBuffer
+    "41d9434155880e8a", // RaytraceVBuffer_RayBinning_ShaderBinning_Mixed
+    "6d7fe7745ab9c6d8", // RaytraceVBuffer_RayBinning_ShaderBinning_Mixed_WithFar
+    "8e5d070d8d4793ea", // RaytraceVBuffer_RayBinning_ShaderBinning_Shared_WithFar
+    "9ac4b1d124bf5473", // ScreenProbes_TraceRays_RayBinning_BVH_Mixed_ShaderBinning
+    "a74a0746279f960d", // IrradianceCache_GatherVBuffer
+    "aeb93e0888250bd3", // Primary_GatherVBuffer
+    "b58eb3ca6ee46427", // IrradianceCache_GatherVBuffer_WithFar
+    "ca91c1392fd098a4", // ScreenProbes_TraceRays_BVH_Shared_ShaderBinning_WithFar
+    "d5f6125b52723fc9", // ScreenProbes_TraceRays_BVH_Mixed_ShaderBinning_WithFar
+    "f22a76fcb967ee59", // ScreenProbes_TraceRays_RayBinning_BVH_Mixed_ShaderBinning_WithFar
+    "f76abe011ea678b3", // ScreenProbes_TraceRays_BVH_Mixed_ShaderBinning
+];
+
+pub(crate) fn guard_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_GUARD_RT_DISPATCH")
+            .ok()
+            .is_some_and(|s| matches!(s.trim(), "1" | "on" | "ON"))
+    })
+}
+
+pub(crate) fn guarded(hash: &str) -> bool {
+    GUARDED.binary_search(&hash).is_ok()
+}
+
+fn bound_records(
+    list: &HostList,
+    src: (&ID3D12Resource, u64),
+    kind: u32,
+    stride: u32,
+    records: u32,
+    count: Option<(&ID3D12Resource, u64)>,
+) -> Option<(ID3D12Resource, u64)> {
+    let spec = (kind, stride, records);
+    let bytes = validate_layout(spec, src.1, count.map(|(_, off)| off))?;
+    let (c, budget) = (clamp()?, list.budget()?);
+    let (dst, at) = list.indirect_slot(bytes)?;
+    clamp_into_at(list, c, (&dst, at), budget, src, count, spec, 0).then_some((dst, at))
+}
+
+/// Clamps indirect mesh dispatch arguments in list scratch so uninitialized slots
+/// above `PART` groups are zeroed and thread counts fit the list budget.
+pub(crate) fn bound_mesh(
+    list: &HostList,
+    src: (&ID3D12Resource, u64),
+    stride: u32,
+    records: u32,
+    count: Option<(&ID3D12Resource, u64)>,
+) -> Option<(ID3D12Resource, u64)> {
+    bound_records(list, src, 10, stride, records, count)
+}
+
+/// Clamps known RT lighting dispatches into list scratch when `LARP_GUARD_RT_DISPATCH=1`.
+pub(crate) fn bound_guarded(
+    list: &HostList,
+    src: (&ID3D12Resource, u64),
+    stride: u32,
+    records: u32,
+    count: Option<(&ID3D12Resource, u64)>,
+) -> Option<(ID3D12Resource, u64)> {
+    bound_records(list, src, 2, stride, records, count)
+}
+
 /// Diagnostics: in `list`, before the execution of the record at `src` of a
 /// program [`bounded`] exempts, one group of the clamp's pipeline that reads
 /// the record and notes in the list's budget words whether a dimension
@@ -878,6 +953,18 @@ mod tests {
         assert_eq!(validate_layout((1, 16, 1), 0, None), None);
         assert_eq!(validate_layout((0, 16, 1), 2, None), None);
         assert_eq!(validate_layout((0, 16, 1), 0, Some(2)), None);
+        assert_eq!(validate_layout((10, 12, 1), 0, None), Some(12));
+        assert_eq!(validate_layout((10, 12, 4), 8, Some(4)), Some(48));
+        assert_eq!(validate_layout((10, 8, 1), 0, None), None);
+        assert_eq!(validate_layout((10, 12, 1), 2, None), None);
+    }
+
+    #[test]
+    fn guarded_rt_dispatch_table_is_sorted_and_matches() {
+        assert!(GUARDED.windows(2).all(|w| w[0] < w[1]));
+        assert!(guarded("08e50a381bf0a55d"));
+        assert!(guarded("f76abe011ea678b3"));
+        assert!(!guarded("0000000000000000"));
     }
 
     #[test]

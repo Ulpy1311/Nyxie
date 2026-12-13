@@ -457,6 +457,7 @@ pub(crate) fn send(host: &crate::host::Host) {
     let (mut maps, mut unmaps) = (Vec::new(), Vec::new());
     // Whether a chunk of the pieces' buffers is among those mapped (module comment).
     let mut geometry = false;
+    let mut idle_geometry = false;
     let mut back: Vec<crate::heaps::Tiles> = Vec::new();
     let mut ended: Vec<ID3D12Resource> = Vec::new();
     {
@@ -497,6 +498,7 @@ pub(crate) fn send(host: &crate::host::Host) {
             MAPPED[class].fetch_sub(1, Ordering::Relaxed);
             UNMAPS[class].fetch_add(1, Ordering::Relaxed);
             HELD[class].fetch_sub(e.chunk, Ordering::Relaxed);
+            idle_geometry |= e.class == Class::Geometry;
         }
         for id in std::mem::take(dead) {
             let Some(e) = buffers.remove(&id) else { continue };
@@ -524,7 +526,7 @@ pub(crate) fn send(host: &crate::host::Host) {
     if !maps.is_empty() {
         host.tiles_send(false, |queue| update(queue, &mut maps));
     }
-    if geometry {
+    if geometry || (idle_geometry && host.tiles_after_copies()) {
         host.geometry_tiles_sent();
     }
     // The buffers before their pieces: no buffer left maps a piece given back.

@@ -638,10 +638,12 @@ pub(crate) fn after_present() {
         set_enabled(api, r, false);
         return;
     }
-    if status.frames_presented > 1 {
-        if GENERATED.fetch_add(u64::from(status.frames_presented - 1), Relaxed) == 0 {
-            tracing::info!(shown = status.frames_presented, "XeSS frame generation: generating");
-        }
-        SHOWN_EACH.store(status.frames_presented, Relaxed);
+    let extra = status.frames_presented.saturating_sub(1);
+    crate::overlay::perf::presented_more(u64::from(extra));
+    SHOWN_EACH.store(status.frames_presented.max(1), Relaxed);
+    if status.frames_presented > 1
+        && GENERATED.fetch_add(u64::from(extra), Relaxed) == 0
+    {
+        tracing::info!(shown = status.frames_presented, "XeSS frame generation: generating");
     }
 }

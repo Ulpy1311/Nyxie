@@ -216,6 +216,10 @@ fn pools() -> std::sync::MutexGuard<'static, [Pool; KINDS]> {
 // Adapted from iPixzl/larp's upload burst handling. Keep VODKA's
 // five independent heap kinds, variable sizes and card pressure policy.
 static GROWTH: [Mutex<()>; KINDS] = [const { Mutex::new(()) }; KINDS];
+// Foreground uploads and the speculative worker share one bounded gate so
+// upload bursts do not stall the worker lock behind slow CreateHeap calls.
+static UPLOAD_GROWTH: crate::refill::Refill = crate::refill::Refill::new();
+const UPLOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 const UPLOAD_LIMIT: usize = 8;
 const UPLOAD_IDLE_MS: u64 = 10_000;
 static PRESSURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -233,7 +237,7 @@ fn request_growth(device: &ID3D12Device) {
         let device = device.clone();
         let work = move || {
             while rx.recv().is_ok() {
-                let _growth = GROWTH[Kind::Upload as usize].lock().unwrap_or_else(|e| e.into_inner());
+                let Some(_growth) = UPLOAD_GROWTH.begin(UPLOAD_WAIT) else { continue };
                 let needed = needs_room(&pools()[Kind::Upload as usize]);
                 if needed {
                     let _ = grow(&device, Kind::Upload, 0);
@@ -322,8 +326,8 @@ fn retire_uploads(heaps: Vec<Heap>) {
 #[track_caller]
 fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
     let one = crate::perf_flags::heap_grow_one();
-    let mut growth = None;
-    loop {
+    // Some(None) is a refusal, not a request for more space.
+    let available = || {
         let mut pools = pools();
         let pool = &mut pools[kind as usize];
         let fullest = pool
@@ -347,29 +351,38 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
             h.empty_since = None;
             let result = (h.heap.clone(), i, at);
             let ahead = one && kind == Kind::Upload && len >= MOST / 2 && needs_room(pool);
-            drop(pools);
-            if ahead {
-                request_growth(device);
-            }
-            return Some(result);
+            return Some(Some((result, ahead)));
         }
-        if pool.growth != Growth::Ready && !pool.growth.allowed(crate::host::now_ms()) {
-            return None;
-        }
-        if !one || growth.is_some() {
-            break;
-        }
-        // Recheck after waiting. Another allocator may have installed a
-        // heap or the GPU may have finished using a piece in the meantime.
-        drop(pools);
-        growth = Some(GROWTH[kind as usize].lock().unwrap_or_else(|e| e.into_inner()));
-    }
-    let made = grow(device, kind, len)?;
-    drop(growth);
-    if one && kind == Kind::Upload && len >= MOST / 2 && heap_size_of(kind) - len < 2 * MOST {
+        (pool.growth != Growth::Ready && !pool.growth.allowed(crate::host::now_ms())).then_some(None)
+    };
+    let make = || {
+        let made = grow(device, kind, len)?;
+        let ahead = one && kind == Kind::Upload && len >= MOST / 2 && heap_size_of(kind) - len < 2 * MOST;
+        Some((made, ahead))
+    };
+    let (piece, ahead) = take_or_grow(kind, one, available, make)?;
+    if ahead {
         request_growth(device);
     }
-    Some(made)
+    Some(piece)
+}
+
+fn take_or_grow<T>(
+    kind: Kind,
+    one: bool,
+    available: impl Fn() -> Option<Option<T>>,
+    make: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    if !one {
+        available().unwrap_or_else(make)
+    } else if kind == Kind::Upload {
+        UPLOAD_GROWTH.get_or_grow(UPLOAD_WAIT, available, make)
+    } else {
+        available().unwrap_or_else(|| {
+            let _growth = GROWTH[kind as usize].lock().unwrap_or_else(|e| e.into_inner());
+            available().unwrap_or_else(make)
+        })
+    }
 }
 
 // A zero reservation installs a whole spare. Failure to make a speculative
@@ -415,6 +428,15 @@ fn grow(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     };
     crate::made::at("heap of placed buffers", size);
     crate::hostmem::heap_of_pieces(kind.place(), size);
+    crate::residency::set_heap(
+        device,
+        &heap,
+        if matches!(kind, Kind::Card | Kind::CardTilesFixed) {
+            crate::residency::Priority::Critical
+        } else {
+            crate::residency::Priority::Low
+        },
+    );
     crate::host::name(&heap, || "a heap of placed buffers".into());
     let mut free = BTreeMap::new();
     if size > len {

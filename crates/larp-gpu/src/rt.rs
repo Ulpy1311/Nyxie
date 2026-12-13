@@ -157,6 +157,20 @@ pub(crate) fn is_positions_slot(slot: u8) -> bool {
 /// An instance array's dword for an instance whose bottom level has no copy.
 const NONE: u32 = u32::MAX;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CountsHeap {
+    DeviceLocal,
+    CpuShared,
+}
+
+const fn counts_heap_for(diagnostics: bool) -> CountsHeap {
+    if diagnostics {
+        CountsHeap::CpuShared
+    } else {
+        CountsHeap::DeviceLocal
+    }
+}
+
 /// What the host side needs, made once: the device's ray-tracing interface, our passes,
 /// the empty top level and the counters' buffer.
 struct Ready {
@@ -283,11 +297,23 @@ fn make_ready() -> Option<Ready> {
     if !off() {
         tracing::info!(mb = size >> 20, "host ray tracing: on, the triangles' positions are copied into a pool");
     }
-    let dwords = COUNTS_DWORDS;
-    let (counts, data) = host.shared_buffer(crate::hostmem::Pool::RayTracing, u64::from(dwords) * 4)?;
+    let counts_bytes = u64::from(COUNTS_DWORDS) * 4;
+    #[cfg(feature = "diagnostics")]
+    let (counts, counts_data) = match counts_heap_for(true) {
+        CountsHeap::CpuShared => {
+            let (counts, data) = host.shared_buffer(crate::hostmem::Pool::RayTracing, counts_bytes)?;
+            // SAFETY: the mapping of a buffer of that many bytes.
+            unsafe { std::ptr::write_bytes(data, 0, counts_bytes as usize) };
+            (counts, data as usize)
+        }
+        CountsHeap::DeviceLocal => unreachable!(),
+    };
+    #[cfg(not(feature = "diagnostics"))]
+    let counts = match counts_heap_for(false) {
+        CountsHeap::DeviceLocal => host.uav_buffer(crate::hostmem::Pool::RayTracing, counts_bytes)?,
+        CountsHeap::CpuShared => unreachable!(),
+    };
     crate::host::name(&counts, || "host ray tracing counts".into());
-    // SAFETY: the mapping of a buffer of that many bytes.
-    unsafe { std::ptr::write_bytes(data, 0, dwords as usize * 4) };
     let empty = make_empty(host, &device)?;
     // SAFETY: live buffers owned by `Ready` for the process lifetime.
     let empty_gpu = unsafe { empty.GetGPUVirtualAddress() };
@@ -301,7 +327,7 @@ fn make_ready() -> Option<Ready> {
         counts,
         counts_gpu,
         #[cfg(feature = "diagnostics")]
-        counts_data: data as usize,
+        counts_data,
         copies,
     })
 }
@@ -1844,8 +1870,9 @@ fn oversized_blas_uses_slab_only_for_a_valid_short_allocation() {
 }
 
 /// Select backing for a valid title allocation. Reserved blocks need their tiles mapped
-/// before recording. A BLAS can use a slab because TLAS instance translation resolves its
-/// title address. A TLAS still needs to fit at its title address.
+/// before recording; when a structure (BLAS or TLAS) exceeds the title's reserved range or a
+/// sparse tile span cannot be reserved, fall back to a host slab and keep its valid title
+/// address mapped to the slab GPU address.
 fn placed(dest: u64, need: u64, top: bool, what: &'static str) -> Option<Placement> {
     let refuse = |why: Option<usize>| {
         if let Some(why) = why {
@@ -1856,27 +1883,25 @@ fn placed(dest: u64, need: u64, top: bool, what: &'static str) -> Option<Placeme
     };
     match range_at(dest) {
         None | Some((_, 0, _)) => refuse(Some(C_UNPLACED)),
-        // TLAS instance translation already maps every BLAS name to its host GPU address.
-        // Keep the title's valid allocation as the name and store oversized BLAS bytes in a slab.
         Some((_, range, _)) if needs_blas_slab(top, range, need) => Some(Placement::Slab),
         Some((_, range, _)) if need > range => {
+            C[C_LARGER].fetch_add(1, Ordering::Relaxed);
             static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             if SAID.fetch_add(1, Ordering::Relaxed) < 8 {
-                tracing::warn!(
+                tracing::debug!(
                     at = format_args!("{dest:#x}"),
                     host = need,
                     range,
                     what,
-                    "host ray tracing: a structure's host size is larger than the range the title gave it; refused \
-                     (the first 8 are said)"
+                    "host ray tracing: structure exceeds title allocation; routing to host slab"
                 );
             }
-            refuse(Some(C_LARGER))
+            Some(Placement::Slab)
         }
         Some((block, _, None)) => Some(Placement::Block(block, None)),
         Some((block, _, Some((sparse, at)))) => match sparse.span(at, need) {
             Some(span) => Some(Placement::Block(block, Some(Arc::new(span)))),
-            None => refuse(None),
+            None => Some(Placement::Slab),
         },
     }
 }
@@ -2338,58 +2363,54 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
                 None => (job.info.ResultDataMaxSizeInBytes, "a build"),
             };
             let Some(placement) = placed(dest, need, job.top, what) else { continue };
-            let Some(scratch) = title_scratch(dest, scratches[i as usize], &ordered_scratches) else { continue };
+            let scratch = title_scratch(scratches[i as usize], &ordered_scratches);
             if let Placement::Block(block, span) = placement {
                 job.block = Some(block);
                 job.span = span.map(|s| (s, need));
             }
-            job.scratch = Some(scratch);
+            job.scratch = match scratch {
+                TitleScratch::Title(gpu, range) => Some((gpu, range)),
+                TitleScratch::LayerFallback => None,
+            };
             jobs.push(job);
         }
     }
     record(list, jobs, false);
 }
 
-/// The scratch the title gave the build of the structure at `dest`: its address `at` in the
-/// title's scratch buffer (`rt_BuildBvhBatch_dup` hands each build of a batch the next range
-/// of it, on 256 bytes, of the size its prebuild returned, the host's), as the host address
-/// of the buffer's copy, and the bytes to the next build's range in the same call (`all`, the
-/// sorted scratch addresses) or to the buffer's end. The title's buffer is memory the card
-/// owns (`gbuf_new_rw_transient`: the alias pool or the write-combined heap), whose copy is a
-/// buffer in the card's memory with unordered access that nothing copies in or out
-/// (`crate::shadow`, `owned_copy`), kept by the list it is used on; between batches that
-/// reuse the buffer the title puts an unordered access barrier, as on the console. Refused,
-/// counted (the record at `dest` ends), when the description names no scratch, the address
-/// is in no memory the card owns, or its host address is not on 256 bytes.
-fn title_scratch(dest: u64, at: u64, all: &[u64]) -> Option<(u64, u64)> {
-    let refuse = |why: usize| {
-        C[why].fetch_add(1, Ordering::Relaxed);
-        map().as_mut().and_then(|m| gone(m, dest));
-        None
-    };
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TitleScratch {
+    Title(u64, u64),
+    LayerFallback,
+}
+
+/// Returns the title scratch range if valid and 256-byte aligned; otherwise
+/// counts the condition and falls back to layer scratch so builds are not dropped.
+fn title_scratch(at: u64, all: &[u64]) -> TitleScratch {
     if at == 0 {
-        return refuse(C_SCRATCH_NONE);
+        C[C_SCRATCH_NONE].fetch_add(1, Ordering::Relaxed);
+        return TitleScratch::LayerFallback;
     }
     let Some(copy) = crate::shadow::find(at, 1).filter(|c| c.owned()) else {
+        C[C_SCRATCH_NOT_OWNED].fetch_add(1, Ordering::Relaxed);
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| {
-            tracing::warn!(
+            tracing::debug!(
                 at = format_args!("{at:#x}"),
-                "host ray tracing: a build's scratch is not in memory the card owns; refused"
+                "host ray tracing: build scratch not card-owned; falling back to layer scratch"
             );
         });
-        return refuse(C_SCRATCH_NOT_OWNED);
+        return TitleScratch::LayerFallback;
     };
     let left = copy.left(at);
     let range = scratch_range(all, at, left);
     let gpu = copy.gpu(at);
-    // D3D12 wants a build's scratch on 256 bytes; the title's are (its cursor steps by 256 from
-    // its buffer's start), so the host's are when the copy begins where the title's buffer does.
     if !gpu.is_multiple_of(256) {
-        return refuse(C_SCRATCH_UNALIGNED);
+        C[C_SCRATCH_UNALIGNED].fetch_add(1, Ordering::Relaxed);
+        return TitleScratch::LayerFallback;
     }
     COPIES.with(|c| c.borrow_mut().push((copy, at, range)));
-    Some((gpu, range))
+    TitleScratch::Title(gpu, range)
 }
 
 fn ordered_scratch_addresses(addresses: &[u64]) -> std::borrow::Cow<'_, [u64]> {
@@ -3692,6 +3713,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             // structure, [`Lease`]): into the mapped one's range where that is one and large
             // enough (the console's rehydrate is in place too, at the same address), else into
             // a new range, and the mapped one's goes back when the new one replaces it.
+            let mut updating = updating;
             let placed = match &job.block {
                 Some(block) => Some((block.clone(), job.dest, None)),
                 None => match mapped.filter(|s| {
@@ -3707,35 +3729,37 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             };
             let mut m = map();
             let m = m.get_or_insert_with(BTreeMap::new);
-            let Some((resource, gpu, lease)) = placed else {
-                gone(m, job.dest);
+            let Some((mut resource, mut gpu, mut lease)) = placed else {
                 continue;
             };
             if updating && !m.get(&job.dest).is_some_and(|s| s.gpu == gpu && s.top == job.top && s.updatable) {
-                gone(m, job.dest);
-                continue;
+                updating = false;
             }
-            // In a reserved block the build writes only bytes its span was taken for at the call
-            // ([`built`]): an update the structure there no longer takes is a full build here,
-            // larger than the standing structure the span covers, and is refused as a structure
-            // larger than its range.
+            let mut span = job.span.as_ref().map(|s| s.0.clone());
+            // Promote to a host slab if a full rebuild exceeds the reserved title span.
             if let Some((_, spanned)) = &job.span {
                 let full = info.ResultDataMaxSizeInBytes;
                 let writes = if updating { m.get(&job.dest).map_or(full, |s| s.size) } else { full };
                 if writes > *spanned {
                     C[C_LARGER].fetch_add(1, Ordering::Relaxed);
-                    gone(m, job.dest);
-                    continue;
+                    let Some(slab_lease) = Lease::take(full).map(Arc::new) else {
+                        continue;
+                    };
+                    resource = slab_lease.resource.clone();
+                    gpu = slab_lease.gpu;
+                    lease = Some(slab_lease);
+                    span = None;
+                    updating = false;
                 }
             }
             let need = if updating { info.UpdateScratchDataSizeInBytes } else { info.ScratchDataSizeInBytes };
             let scratch = match job.scratch {
-                // (an update the layer makes a full build needs the full build's scratch, more
-                // than the title gave it)
+                // Full rebuilds promoted from updates can outgrow the title's scratch slice.
                 Some((_, range)) if need > range => {
                     C[C_SCRATCH_SHORT].fetch_add(1, Ordering::Relaxed);
-                    gone(m, job.dest);
-                    continue;
+                    let at = scratch_len;
+                    scratch_len += need.max(1).next_multiple_of(256);
+                    Err(at)
                 }
                 Some((at, _)) => Ok(at),
                 None => {
@@ -3753,7 +3777,6 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             build_memory.push((scratch, need, size));
             l.keep(&resource);
             collect_build_resource(&mut build_resources, &resource);
-            let span = job.span.as_ref().map(|s| s.0.clone());
             keep_span(l, &span);
             // (a prebuilt structure's range: not handed out again before this list has run,
             // should its memory be taken back first)
@@ -6405,5 +6428,7 @@ mod triangles_shader_tests {
         let tlas_sig_11 = geom_signature(true, 11, &[]);
         assert!(update_compatible((true, true, 0x01, tlas_sig_10), true, 0x21, tlas_sig_10));
         assert!(!update_compatible((true, true, 0x01, tlas_sig_10), true, 0x21, tlas_sig_11));
+        assert_eq!(counts_heap_for(false), CountsHeap::DeviceLocal);
+        assert_eq!(counts_heap_for(true), CountsHeap::CpuShared);
     }
 }

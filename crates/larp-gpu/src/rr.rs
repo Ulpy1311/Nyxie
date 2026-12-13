@@ -413,6 +413,11 @@ fn view(fresh: &std::ops::RangeInclusive<u64>) -> Option<View> {
     Some(v)
 }
 
+// Both SR and RR call took() on success, surviving counter resets during G-buffer probes.
+fn has_evaluated() -> bool {
+    LAST_TAKEN.load(Relaxed) != 0
+}
+
 pub(crate) fn switching(by_rr: bool) -> bool {
     let want = if by_rr { 2 } else { 1 };
     let last = LAST_TAKEN.load(Relaxed);
@@ -699,11 +704,14 @@ mod tests {
     #[test]
     fn switching_triggers_reset_only_when_changing_mode() {
         LAST_TAKEN.store(0, Relaxed);
+        assert!(!has_evaluated());
         assert!(!switching(true) && !switching(false));
         took(false);
+        assert!(has_evaluated());
         assert!(!switching(false));
         assert!(switching(true));
         took(true);
+        assert!(has_evaluated());
         assert!(!switching(true));
         assert!(switching(false));
         LAST_TAKEN.store(0, Relaxed);

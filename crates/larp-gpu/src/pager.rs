@@ -169,6 +169,10 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool, budget: Option
 /// The target for scaling streaming categories. Use the explicit target when
 /// present. For an adapter under 10 GiB, otherwise use a third of the lesser
 /// of its dedicated memory and the current process budget, rounded to 64 KiB.
+/// The least automatic pool budget (a multiple of 64 KiB): avoids a pathological
+/// tiny cap on 6 GB laptops where a third of budget leaves too little room.
+const AUTO_FLOOR: u64 = 2400 << 20;
+
 fn auto_category_target(asked: u64, process_budget: u64, physical: u64) -> u64 {
     if asked != 0 {
         return asked;
@@ -176,7 +180,11 @@ fn auto_category_target(asked: u64, process_budget: u64, physical: u64) -> u64 {
     if physical == 0 || physical >= (10 << 30) {
         return 0;
     }
-    (process_budget.min(physical) / 3) & !0xFFFF
+    let third = (process_budget.min(physical) / 3) & !0xFFFF;
+    if third == 0 {
+        return 0;
+    }
+    third.max(AUTO_FLOOR)
 }
 
 /// The target the launch asked for (`larp run --stream-budget`) lowers
@@ -1880,7 +1888,7 @@ mod tests {
         assert_eq!(auto_category_target(2000 * MIB, 8 << 30, 8 << 30), 2000 * MIB);
         assert_eq!(auto_category_target(2000 * MIB, 16 << 30, 16 << 30), 2000 * MIB);
         assert_eq!(auto_category_target(0, 8 << 30, 8 << 30), ((8 << 30) / 3) & !0xFFFF);
-        assert_eq!(auto_category_target(0, 6 << 30, 8 << 30), 2 << 30);
+        assert_eq!(auto_category_target(0, 6 << 30, 8 << 30), AUTO_FLOOR);
         assert_eq!(auto_category_target(0, 8 << 30, 16 << 30), 0);
         assert_eq!(auto_category_target(0, 4 << 30, 16 << 30), 0);
         assert_eq!(auto_category_target(0, 10 << 30, 10 << 30), 0);

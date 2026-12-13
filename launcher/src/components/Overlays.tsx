@@ -3,6 +3,16 @@ import { useLauncher } from '../store/LauncherContext'
 
 const CHANGELOG_ITEMS: { version: string; title: string; points: string[] }[] = [
   {
+    version: '1.2.0',
+    title: 'Pipeline Sync Accuracy, RTX/Radeon/Arc Stability & Memory Safety',
+    points: [
+      'Fixed geometry skipping during shader compilation (4 ms PSO wait budget + skip-draw telemetry), bounded Present fence waits (2 ms default / 25 ms strict), RT indirect dispatch guards, and accurate Frame Generation overlay reporting.',
+      'Enabled WDDM VRAM residency management and alias heap pooling on 8 to 12 GB GPUs, AMD SEH shader-compiler fault guards with 8-worker caps, and Streamline XeFG runtime fallbacks.',
+      'Added DirectStorage zlib decompression cache, DualSense 0.95 trigger pull threshold, mouse click retention through frame hitches, and transactional save draining on exit.',
+      'Exposed Pipeline Wait Policy, Present Fence Sync, RT Dispatch Guard, AMD SEH Compiler Guard, and WDDM Residency controls under Game settings.',
+    ],
+  },
+  {
     version: '1.1.0',
     title: 'Lyra Architectural UI, Unified DLSS Controls & Carbon F9 Telemetry Deck',
     points: [

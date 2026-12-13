@@ -232,7 +232,7 @@ pub(crate) fn label(text: String) {
 }
 
 /// The pipeline this thread is making ([`label`]).
-fn label_now() -> String {
+pub(super) fn label_now() -> String {
     LABEL.with(|l| l.borrow().clone())
 }
 
@@ -623,15 +623,35 @@ pub(crate) static PASSED_OVER: AtomicU64 = AtomicU64::new(0);
 /// pipeline of the same name meanwhile is given this one.
 static QUEUED: Mutex<Option<HashMap<String, Arc<[u8]>>>> = Mutex::new(None);
 
+/// Both a cached load and a fresh compilation can enter the driver compiler.
+/// Keep the guard inside the attempt so a refused load still takes the usual
+/// fresh path and only a successful creation can replace its blob.
+pub(super) struct Attempt<'a> {
+    name: &'a str,
+    pub(super) cached: Option<&'a [u8]>,
+}
+
+impl Attempt<'_> {
+    /// The descriptor and everything it references must outlive this call.
+    pub(super) unsafe fn create(
+        &self,
+        desc: super::compiler_guard::PipelineDesc<'_>,
+    ) -> windows::core::Result<ID3D12PipelineState> {
+        let mode = if self.cached.is_some() { "load" } else { "make" };
+        // SAFETY: the caller supplies a live descriptor for this attempt.
+        unsafe { super::compiler_guard::create(desc, self.name, mode) }
+    }
+}
+
 /// The pipeline named `name`, of `kind`: by `create` with its cached blob
-/// if there is one, else (or if the host refuses it) by `create(None)`,
+/// if there is one, else (or if the host refuses it) by a fresh attempt,
 /// its blob then queued for the writer. Returned once made; queuing waits
 /// only on a pipeline worker while the writers' queue is full ([`queue`]),
 /// at most [`ROOM_PATIENCE`], and never on a title thread.
 pub(crate) fn pipeline(
     name: &str,
     kind: &str,
-    create: impl Fn(Option<&[u8]>) -> windows::core::Result<ID3D12PipelineState>,
+    create: impl Fn(Attempt<'_>) -> windows::core::Result<ID3D12PipelineState>,
 ) -> windows::core::Result<ID3D12PipelineState> {
     if pass_over_if_on_disk(kind, name) {
         return Err(windows::core::Error::from(windows::Win32::Foundation::E_ABORT));
@@ -643,7 +663,7 @@ pub(crate) fn pipeline(
             let created = Instant::now();
             let made = {
                 let _call = call("load", name);
-                create(Some(&blob))
+                create(Attempt { name, cached: Some(&blob) })
             };
             match made {
                 Ok(pso) => {
@@ -695,7 +715,7 @@ pub(crate) fn pipeline(
     let created = Instant::now();
     let pso = {
         let _call = call("make", name);
-        create(None)?
+        create(Attempt { name, cached: None })?
     };
     COUNTS.without[kind].add(created.elapsed());
     MADE.fetch_add(1, Relaxed);

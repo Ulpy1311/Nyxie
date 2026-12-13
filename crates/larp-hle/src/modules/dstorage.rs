@@ -1176,6 +1176,10 @@ fn fail(request: &Request, hr: HRESULT, why: &str) -> HRESULT {
 fn fail_with_read(request: &Request, hr: HRESULT, why: &str, read: Option<usize>) -> HRESULT {
     tracing::warn!(
         options = format_args!("{:#x}", request.options),
+        archive = request
+            .file_source()
+            .and_then(|_| file_id(request))
+            .and_then(store::FileId::basename),
         offset = request.offset,
         source_size = request.source_size,
         read,
@@ -1243,12 +1247,9 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         .map_err(|hr| fail(hr, "copying"));
     }
     if let Some(result) = inflate_cache::serve(request) {
-        let data = result?;
+        let entry = result?;
         stats::timed(Phase::Write, || {
-            into_destination(request, into, size, |out| {
-                out[..data.len()].copy_from_slice(&data);
-                Ok(data.len())
-            })
+            into_destination(request, into, size, |out| entry.fill(request, out))
         })?;
         return Ok(Served::Decoded);
     }
@@ -1332,8 +1333,10 @@ fn unpack(request: &Request, bc: u8, tables: Option<&Tables>, source: &[u8], out
         Some(tables) => stats::timed(Phase::Unpack, || bcpack::decode(bc, source, out, tables))
             .map(|()| out.len())
             .map_err(|e| fail(request, INVALID_DATA, &e.to_string())),
-        None => inflate(source, out)
-            .map_err(|hr| fail_with_read(request, hr, "zlib", Some(source.len()))),
+        None => inflate(source, out).or_else(|hr| {
+            inflate_cache::recover(request, source, out)
+                .map_err(|why| fail_with_read(request, hr, &format!("zlib ({why})"), Some(source.len())))
+        }),
     }
 }
 
@@ -1365,7 +1368,7 @@ fn inflate_into(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
     if use_libdeflate() {
         return inflate_libdeflate(source, out);
     }
-    inflate_zlib(source, out)
+    inflate_zlib(source, out).map_err(|_| INVALID_DATA)
 }
 
 fn inflate_libdeflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
@@ -1375,7 +1378,7 @@ fn inflate_libdeflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
     }
     DECOMP.with_borrow_mut(|slot| {
         let Some(d) = slot.as_mut() else {
-            return inflate_zlib(source, out);
+            return inflate_zlib(source, out).map_err(|_| INVALID_DATA);
         };
         let out_len = out.len();
         let mut scratch = [0u8; 1];
@@ -1390,7 +1393,7 @@ fn inflate_libdeflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
     })
 }
 
-fn inflate_zlib(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
+fn inflate_zlib(source: &[u8], out: &mut [u8]) -> Result<usize, &'static str> {
     thread_local! {
         static INFLATE: std::cell::RefCell<zlib_rs::Inflate> =
             std::cell::RefCell::new(zlib_rs::Inflate::new(true, 15));
@@ -1428,7 +1431,12 @@ fn inflate_zlib(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
             Ok(zlib_rs::Status::StreamEnd) if written <= out_len => Ok(written),
             other => {
                 tracing::debug!(?other, "dstorage: zlib stream");
-                Err(INVALID_DATA)
+                Err(state.error_message().unwrap_or(match other {
+                    Ok(zlib_rs::Status::BufError) => "incomplete stream or insufficient output space",
+                    Ok(zlib_rs::Status::StreamEnd) => "output exceeds destination",
+                    Err(error) => error.as_str(),
+                    _ => "zlib stream did not end",
+                }))
             }
         }
     })
@@ -1585,6 +1593,8 @@ fn into_destination(
     // drain that began meanwhile took the destination half written, with
     // nothing to tell it again. (After a failure too: part may be written.)
     larp_gpu::kernel_wrote(request.destination as usize, len);
+    #[cfg(test)]
+    inflate_cache::tests::NOTIFIED.set(Some((request.destination as usize, len)));
     done.map(drop)
 }
 
@@ -1876,8 +1886,9 @@ mod queue_tests {
         assert_eq!(&bytes, b"llo\xa5");
         let name = r"X:\private/folder\TEST.RPF";
         assert_eq!(basename(name), "TEST.RPF");
-        let id = store::FileId::of(name, &handle);
-        let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File::new(handle, id));
+        let id = store::FileId::of(name, &handle).unwrap();
+        assert_eq!(id.basename(), Some("test.rpf"));
+        let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File::new(handle, Some(id)));
         let request = Request {
             source: file.cast_const(),
             offset: 2,

@@ -60,18 +60,62 @@ fn is_mouse_button(vk: u8) -> bool {
     matches!(vk, 1..=6)
 }
 
-/// The mouse buttons the window's message loop has seen down, a bit per
-/// virtual key: a press the 8 ms poll races with is still seen, and a
-/// release is the real button-up.
-static LATCHED: AtomicU32 = AtomicU32::new(0);
+// Keep down edges separately for the 8 ms pad poll and the title's native
+// vehicle aim update. A release between reads only clears the held bit.
+const PAD_PRESS: u32 = 8;
+const AIM_PRESS: u32 = 16;
+// Keep a short, per-button deadline for clicks across hitches (#532).
+// A stale click must not affect the next scene, while a hold has no deadline.
+const TAP_KEEP_US: u64 = 500_000;
 
-fn latched(vk: u8) -> bool {
-    LATCHED.load(Relaxed) & (1 << vk) != 0
+struct MouseButtons {
+    bits: AtomicU32,
+    pressed_at: [std::sync::atomic::AtomicU64; 7],
+}
+
+static LATCHED: MouseButtons = MouseButtons {
+    bits: AtomicU32::new(0),
+    pressed_at: [const { std::sync::atomic::AtomicU64::new(0) }; 7],
+};
+
+impl MouseButtons {
+    fn note(&self, vk: u8, held: bool, now: u64) {
+        let bit = 1u32 << vk;
+        if held {
+            self.pressed_at[usize::from(vk)].store(now, Relaxed);
+            self.bits.fetch_or(bit | (bit << PAD_PRESS) | (bit << AIM_PRESS), Release);
+        } else {
+            self.bits.fetch_and(!bit, Relaxed);
+        }
+    }
+
+    fn take(&self, shift: u32, now: u64) -> u32 {
+        let bits = self.bits.fetch_and(!(0xff << shift), Acquire);
+        let mut held = bits & 0xff;
+        let mut pending = (bits >> shift) & 0xff & !held;
+        while pending != 0 {
+            let vk = pending.trailing_zeros() as usize;
+            if now.saturating_sub(self.pressed_at[vk].load(Relaxed)) <= TAP_KEEP_US {
+                held |= 1 << vk;
+            }
+            pending &= pending - 1;
+        }
+        held
+    }
+
+    fn clear(&self) {
+        self.bits.store(0, Relaxed);
+    }
+}
+
+#[allow(dead_code)] // parity with VODKA's native vehicle aim press reader
+pub(crate) fn take_aim_presses() -> u32 {
+    LATCHED.take(AIM_PRESS, super::now())
 }
 
 /// Forgets every button: the focus is gone, so no button-up is coming.
 pub(crate) fn forget_buttons() {
-    LATCHED.store(0, Relaxed);
+    LATCHED.clear();
 }
 
 /// A mouse button's message: its virtual key and whether it went down.
@@ -100,11 +144,11 @@ pub(crate) fn note_button(message: u32, wparam: usize) -> bool {
     if held && larp_gpu::pipeline::holding_input() {
         // The hold may end before the next poll sees this press.
         SWALLOWED.fetch_or(1 << vk, Relaxed);
-    } else if held {
-        LATCHED.fetch_or(1 << vk, Relaxed);
     } else {
-        LATCHED.fetch_and(!(1 << vk), Relaxed);
-        SWALLOWED.fetch_and(!(1 << vk), Relaxed);
+        if !held {
+            SWALLOWED.fetch_and(!(1 << vk), Relaxed);
+        }
+        LATCHED.note(vk, held, super::now());
     }
     true
 }
@@ -215,7 +259,7 @@ pub(crate) fn mouse_button_held(vk: u8) -> bool {
         return false;
     }
     // SAFETY: plain Win32 query.
-    latched(vk) || unsafe { GetAsyncKeyState(i32::from(vk)) } < 0
+    (LATCHED.bits.load(Relaxed) & (1 << vk) != 0) || unsafe { GetAsyncKeyState(i32::from(vk)) } < 0
 }
 
 pub(crate) fn force_on_foot_mode() -> bool {
@@ -1532,6 +1576,7 @@ fn upgrade_legacy_stock_ini(path: &Path, raw: String) -> String {
     updated
 }
 
+#[cfg(test)]
 fn eval_pad(
     b: &Bindings,
     held: impl Fn(u8) -> bool,
@@ -1741,9 +1786,14 @@ fn positional_mode(wheel: bool, manual: bool, locked: bool, radio: bool) -> u8 {
     }
 }
 
+pub(super) struct Sample {
+    pub pad: PadState,
+    pub retain_taps: bool,
+}
+
 /// The pad mouse and keyboard make now, `keys` the keyboard's held keys as
 /// the poll has them; `None` while off.
-pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
+pub(super) fn sample(keys: &[KeyState]) -> Option<Sample> {
     let b = load_bindings()?;
     let b = b.as_ref();
     let mut m = mouse();
@@ -1758,7 +1808,8 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         *m = Mouse::default();
         *wheel() = Wheel::default();
         crate::native_actions::clear_wheel();
-        return Some(PadState::default());
+        forget_buttons();
+        return Some(Sample { pad: PadState::default(), retain_taps: false });
     }
     if m.window != hwnd as usize {
         *m = Mouse { window: hwnd as usize, ..Default::default() };
@@ -1792,6 +1843,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     FOCUS_CLICK.fetch_and(physical, Relaxed);
     SWALLOWED.fetch_and(physical, Relaxed);
     let swallowed = ignored_buttons() & physical;
+    let mouse_buttons = physical | LATCHED.take(PAD_PRESS, super::now());
     let ui_pad = super::menumouse::pad(ui, physical);
     let now = Instant::now();
     static START: OnceLock<Instant> = OnceLock::new();
@@ -1800,7 +1852,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     let held = |vk: u8| match vk {
         _ if ui != UiMode::None && (is_mouse_button(vk) || vk == WHEEL_UP || vk == WHEEL_DOWN) => false,
         WHEEL_UP | WHEEL_DOWN => wheel_key == Some(vk),
-        _ if is_mouse_button(vk) => swallowed & (1 << vk) == 0 && (latched(vk) || physical & (1 << vk) != 0),
+        _ if is_mouse_button(vk) => swallowed & (1 << vk) == 0 && mouse_buttons & (1 << vk) != 0,
         _ => key_held(keys, vk),
     };
 
@@ -1925,7 +1977,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         lock_sprint().step(sprint_wanted, now, b.sprint_mode)
     };
 
-    Some(eval_pad_impl(
+    let pad = eval_pad_impl(
         b,
         held,
         keys,
@@ -1938,7 +1990,16 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         m.stick,
         crate::native_actions::jump_bridged(),
         crate::native_actions::duck_bridged(),
-    ))
+    );
+    let on_foot = ui == UiMode::None
+        && !unlocked
+        && !radial_wheel
+        && !positional_stick
+        && seat == Seat::None
+        && !any_cinematic
+        && !minigame_override
+        && crate::mouselook::menu_or_paused().is_none();
+    Some(Sample { pad, retain_taps: on_foot })
 }
 
 

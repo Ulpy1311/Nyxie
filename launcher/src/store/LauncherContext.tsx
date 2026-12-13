@@ -139,6 +139,11 @@ const DEFAULT_CONFIG: Config = {
     dstorageCacheGb: null,
     useMfgUnlocker: true,
     mfgUnlocker: '',
+    pipelineWaitMode: 'budget',
+    presentSyncMode: 'bounded',
+    rtDispatchGuard: false,
+    compilerGuard: true,
+    residencyPriority: true,
   },
   theme: { preset: 'mist', colors: {} },
   language: 'en',
@@ -541,7 +546,7 @@ export const LauncherProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           launch: { ...DEFAULT_CONFIG.launch, resolution: '2560x1440', perfOverlay: true, perfStartMode: 'full' },
         }
         setBoot({
-          appVersion: '1.1.0',
+          appVersion: '1.2.0',
           systemLanguage: null,
           config: previewCfg,
           configPath: '',
@@ -1228,7 +1233,7 @@ export const LauncherProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const value: LauncherContextValue = {
     boot,
-    appVersion: boot?.appVersion || '1.1.0',
+    appVersion: boot?.appVersion || '1.2.0',
     tab,
     setTab,
     libraryView,

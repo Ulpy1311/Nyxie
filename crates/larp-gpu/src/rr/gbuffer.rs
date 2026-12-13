@@ -88,20 +88,34 @@ fn should_format_pass_key(logged: bool, probe_active: bool) -> bool {
     !logged || probe_active
 }
 
-pub(crate) fn active() -> bool {
-    super::ready() || probe_frames().is_some()
+/// The probe observes all passes. Normal tracking needs a depth view and
+/// the configured number of color slots, including null slots.
+pub(crate) fn active(targets: usize, has_depth: bool) -> bool {
+    probe_frames().is_some() || tracking_map(targets, has_depth && super::ready(), super::map).is_some()
+}
+
+fn tracking_map<'a, E>(
+    targets: usize,
+    eligible: bool,
+    configured: impl FnOnce() -> Option<Result<&'a Map, E>>,
+) -> Option<&'a Map> {
+    if !eligible {
+        return None;
+    }
+    configured()?.ok().filter(|map| map.pass.len() == targets)
 }
 
 fn probe_frames() -> Option<u64> {
     static FRAMES: OnceLock<Option<u64>> = OnceLock::new();
-    *FRAMES.get_or_init(|| {
+    let frames = (*FRAMES.get_or_init(|| {
         let val = std::env::var("LARP_RR_PROBE").or_else(|_| std::env::var("DARNER_RR_PROBE")).ok()?;
         match val.trim().parse::<u64>().ok()? {
             0 => None,
             1 => Some(120),
             n => Some(n.min(10_000)),
         }
-    })
+    }))?;
+    (!PROBE.finished.load(Relaxed) && super::has_evaluated()).then_some(frames)
 }
 
 fn probe_dir() -> PathBuf {
@@ -124,12 +138,17 @@ struct Entry {
 struct Probe {
     frames: u64,
     first_frame: Option<u64>,
-    finished: bool,
     bindings: u64,
     entries: BTreeMap<String, Entry>,
 }
 
-static PROBE: Mutex<Option<Probe>> = Mutex::new(None);
+#[derive(Default)]
+struct Capture {
+    finished: AtomicBool,
+    probe: Mutex<Option<Probe>>,
+}
+
+static PROBE: Capture = Capture { finished: AtomicBool::new(false), probe: Mutex::new(None) };
 const G_BUFFER_LIKE: (usize, u64, u32) = (3, 640, 360);
 
 fn looks_like_gbuffer(slots: &[Slot]) -> bool {
@@ -159,23 +178,29 @@ fn fits(slots: &[Slot], map: &Map, has_depth: bool) -> Option<[u32; 2]> {
     size
 }
 
-fn record_probe(frame: u64, slots: &[Slot], depth_resource: usize, depth_format: u32, key: &str, frames: u64) {
-    let report;
-    {
-        let mut guard = PROBE.lock().unwrap_or_else(|e| e.into_inner());
+impl Capture {
+    fn record(
+        &self,
+        frame: u64,
+        slots: &[Slot],
+        depth_resource: usize,
+        depth_format: u32,
+        key: &str,
+        frames: u64,
+    ) -> Option<(u64, Probe)> {
+        let mut guard = self.probe.lock().unwrap_or_else(|e| e.into_inner());
+        if self.finished.load(Relaxed) {
+            return None;
+        }
         let probe = guard.get_or_insert_with(|| Probe {
             frames,
             first_frame: None,
-            finished: false,
             bindings: 0,
             entries: BTreeMap::new(),
         });
-        if probe.finished {
-            return;
-        }
         if probe.first_frame.is_none() {
             if !looks_like_gbuffer(slots) {
-                return;
+                return None;
             }
             probe.first_frame = Some(frame);
         }
@@ -191,50 +216,51 @@ fn record_probe(frame: u64, slots: &[Slot], depth_resource: usize, depth_format:
             entry.last_frame = frame;
             entry.depth_format = depth_format;
             entry.depth_resource = depth_resource;
-            entry.example = slots.to_vec();
-            return;
+            slots.clone_into(&mut entry.example);
+            return None;
         }
-        probe.finished = true;
-        let mut rows: Vec<_> = probe.entries.iter().collect();
-        rows.sort_by_key(|(_, e)| (std::cmp::Reverse(e.count), e.first_order));
-        let mut out = String::new();
-        let _ = writeln!(out, "# Ray Reconstruction G-buffer probe: {} bindings across frames {first}..{}", probe.bindings, first + probe.frames);
-        for (k, e) in rows {
-            let _ = writeln!(out, "{}  (count={}, order={}, last_frame={}, depth={:#x} f{})", k, e.count, e.first_order, e.last_frame, e.depth_resource, e.depth_format);
-            for (i, s) in e.example.iter().enumerate() {
-                let _ = writeln!(out, "  slot {i}: res={:#x} view=f{} tex=f{} {}x{}", s.resource, s.view_format, s.format, s.width, s.height);
-            }
-        }
-        report = Some((first, first + probe.frames - 1, out));
+        self.finished.store(true, Relaxed);
+        guard.take().map(|probe| (first, probe))
     }
-    if let Some((start, end, body)) = report {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let path = probe_dir().join(format!("rr-gbuffer-{secs}.txt"));
-        match std::fs::write(&path, body) {
-            Ok(()) => tracing::info!(path = %path.display(), frames = format_args!("{start}..={end}"), "LARP_RR_PROBE: wrote G-buffer bindings"),
-            Err(e) => tracing::warn!(path = %path.display(), "LARP_RR_PROBE: write failed: {e}"),
+}
+
+fn record_probe(frame: u64, slots: &[Slot], depth_resource: usize, depth_format: u32, key: &str, frames: u64) {
+    let Some((first, probe)) = PROBE.record(frame, slots, depth_resource, depth_format, key, frames) else {
+        return;
+    };
+    let mut rows: Vec<_> = probe.entries.iter().collect();
+    rows.sort_by_key(|(_, e)| (std::cmp::Reverse(e.count), e.first_order));
+    let mut body = String::new();
+    let _ = writeln!(body, "# Ray Reconstruction G-buffer probe: {} bindings across frames {first}..{}", probe.bindings, first + probe.frames);
+    for (k, e) in rows {
+        let _ = writeln!(body, "{}  (count={}, order={}, last_frame={}, depth={:#x} f{})", k, e.count, e.first_order, e.last_frame, e.depth_resource, e.depth_format);
+        for (i, s) in e.example.iter().enumerate() {
+            let _ = writeln!(body, "  slot {i}: res={:#x} view=f{} tex=f{} {}x{}", s.resource, s.view_format, s.format, s.width, s.height);
         }
+    }
+    let end = first + probe.frames;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let path = probe_dir().join(format!("rr-gbuffer-{secs}.txt"));
+    match std::fs::write(&path, body) {
+        Ok(()) => tracing::info!(path = %path.display(), frames = format_args!("{first}..={end}"), "LARP_RR_PROBE: wrote G-buffer bindings"),
+        Err(e) => tracing::warn!(path = %path.display(), "LARP_RR_PROBE: write failed: {e}"),
     }
 }
 
 /// Inspects an `OMSetRenderTargets` binding with `(resource_address, rtv_view_format)` per slot.
-pub(crate) fn bound(slots: &[(usize, u32)], depth_resource: usize, depth_format: u32) {
-    let map = if super::ready() && depth_resource != 0 {
-        super::map().and_then(Result::ok).filter(|map| {
-            slots.len() == map.pass.len() && slots.iter().zip(&map.pass).all(|(&(resource, format), &expected)| {
-                if resource == 0 { expected == 0 } else { expected != 0 && (format == 0 || format == expected) }
-            })
+pub(crate) fn bound(slots: &[(usize, u32)], depth_resource: usize, depth_format: u32, complete: bool) {
+    let eligible = complete && depth_resource != 0 && super::ready();
+    let map = tracking_map(slots.len(), eligible, super::map).filter(|map| {
+        slots.iter().zip(&map.pass).all(|(&(resource, format), &expected)| {
+            if resource == 0 { expected == 0 } else { expected != 0 && (format == 0 || format == expected) }
         })
-    } else {
-        None
-    };
+    });
     let want_probe = probe_frames();
     if map.is_none() && want_probe.is_none() {
         return;
     }
-    // D3D12 binds 8 render targets at most: no allocation for a binding.
     let resolved: SmallVec<[Slot; 8]> = slots
         .iter()
         .map(|&(resource, view_format)| {
@@ -257,7 +283,7 @@ pub(crate) fn bound(slots: &[(usize, u32)], depth_resource: usize, depth_format:
         .collect();
     let frame = crate::queue::presented() + 1;
     static LOGGED: AtomicBool = AtomicBool::new(false);
-    let probing = want_probe.is_some() && crate::dlss::evaluated_count() > 0;
+    let probing = want_probe.is_some();
     let key = should_format_pass_key(LOGGED.load(Relaxed), probing).then(|| {
         let formats: SmallVec<[u32; 8]> = resolved.iter().map(|s| if s.resource == 0 { 0 } else { s.view_format }).collect();
         pass_key(&formats)
@@ -278,10 +304,7 @@ pub(crate) fn bound(slots: &[(usize, u32)], depth_resource: usize, depth_format:
             size,
         });
     }
-    if let Some(frames) = want_probe
-        && probing
-        && let Some(key) = &key
-    {
+    if let (Some(frames), Some(key)) = (want_probe, &key) {
         record_probe(frame, &resolved, depth_resource, depth_format, key, frames);
     }
 }
@@ -289,6 +312,47 @@ pub(crate) fn bound(slots: &[(usize, u32)], depth_resource: usize, depth_format:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tracking_rechecks_eligibility_and_requires_an_exact_valid_layout() {
+        let map = Map::parse(super::super::BUILT_IN).unwrap();
+        let configured = || Some(Ok::<_, &str>(&map));
+        assert!(tracking_map(6, false, || -> Option<Result<&Map, &str>> { panic!("disabled or missing depth") }).is_none());
+        assert_eq!(tracking_map(6, true, configured), Some(&map));
+        assert!(tracking_map(6, false, configured).is_none());
+        assert_eq!(tracking_map(6, true, configured), Some(&map));
+        assert!(tracking_map(5, true, configured).is_none());
+        assert!(tracking_map(7, true, configured).is_none());
+        assert!(tracking_map(6, true, || None::<Result<&Map, &str>>).is_none());
+        assert!(tracking_map(6, true, || Some(Err("invalid"))).is_none());
+    }
+
+    #[test]
+    fn a_completed_probe_detaches_its_samples_and_cannot_restart() {
+        let capture = Capture::default();
+        let slots = [Slot { resource: 1, view_format: 28, format: 28, width: 1280, height: 720 }; 3];
+        assert!(capture.record(1, &slots[..2], 1, 40, "small", 2).is_none());
+        let mut small = slots;
+        small[2].width = 639;
+        assert!(capture.record(2, &small, 1, 40, "small", 2).is_none());
+        assert!(capture.record(5, &slots, 1, 40, "main", 2).is_none());
+        assert!(capture.record(5, &[], 0, 0, "depthless", 2).is_none());
+        assert!(capture.record(6, &slots, 2, 40, "main", 2).is_none());
+        let (first, report) = std::thread::scope(|scope| {
+            let finish = || capture.record(7, &[], 0, 0, "later", 2);
+            let other = scope.spawn(finish);
+            finish().xor(other.join().unwrap()).expect("exactly one report")
+        });
+        assert_eq!((first, report.bindings), (5, 3));
+        assert_eq!(report.entries.len(), 2);
+        assert_eq!(report.entries["depthless"].first_order, 2);
+        assert_eq!(report.entries["main"].count, 2);
+        assert_eq!(report.entries["main"].example, slots);
+        assert_eq!(report.entries["main"].depth_resource, 2);
+        assert!(capture.finished.load(Relaxed));
+        assert!(capture.record(8, &slots, 1, 40, "late", 2).is_none());
+        assert!(capture.probe.lock().unwrap().is_none());
+    }
 
     #[test]
     fn a_cut_keeps_only_new_bindings_and_a_target_reset_forgets_all_addresses() {

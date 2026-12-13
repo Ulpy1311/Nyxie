@@ -304,6 +304,17 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DSTORAGE_CACHE_GB",
     "LARP_D3D12_DRED",
     "LARP_PARACHUTE_GUARD",
+    "LARP_WAIT_PIPELINES",
+    "LARP_PIPELINE_WAIT_MS",
+    "LARP_PRESENT_WAIT_MS",
+    "LARP_STRICT_PRESENT_SYNC",
+    "LARP_GUARD_RT_DISPATCH",
+    "LARP_TILES_AFTER_COPIES",
+    "LARP_COMPILER_GUARD",
+    "LARP_RESIDENCY_PRIORITY",
+    "LARP_RESIDENCY_ALIAS_POOL",
+    "LARP_UNCAPPED_VIEWS",
+    "LARP_AMD_GLASS_PREPASS",
 ];
 
 /// A `LARP_*` variable (its name in upper case) the launcher owns: cleared before each launch
@@ -696,6 +707,28 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
     if launch.parachute_guard {
         child.env("LARP_PARACHUTE_GUARD", "1");
+    }
+    match launch.pipeline_wait_mode.as_str() {
+        "strict" => {
+            child.env("LARP_WAIT_PIPELINES", "1");
+        }
+        "async" => {
+            child.env("LARP_PIPELINE_WAIT_MS", "0");
+        }
+        _ => {}
+    }
+    if launch.present_sync_mode == "strict" {
+        child.env("LARP_STRICT_PRESENT_SYNC", "1");
+    }
+    if launch.rt != "off" && launch.rt_dispatch_guard {
+        child.env("LARP_GUARD_RT_DISPATCH", "1");
+    }
+    if !launch.compiler_guard {
+        child.env("LARP_COMPILER_GUARD", "0");
+    }
+    if !launch.residency_priority {
+        child.env("LARP_RESIDENCY_PRIORITY", "0");
+        child.env("LARP_RESIDENCY_ALIAS_POOL", "0");
     }
     if let Some(mb) = launch.kept_mips_mb {
         child.env("LARP_KEPT_MIPS_MB", mb.to_string());
@@ -1662,6 +1695,11 @@ mod tests {
         launch.dstorage_cache_gb = Some(4);
         launch.gpu_crash_diagnostics = true;
         launch.rt = "off".into();
+        launch.pipeline_wait_mode = "strict".into();
+        launch.present_sync_mode = "strict".into();
+        launch.rt_dispatch_guard = true;
+        launch.compiler_guard = false;
+        launch.residency_priority = false;
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
         let set: Vec<String> = child
             .get_envs()
@@ -1683,12 +1721,35 @@ mod tests {
             "LARP_DSTORAGE_CACHE_GB",
             "LARP_D3D12_DRED",
             "LARP_PARACHUTE_GUARD",
+            "LARP_WAIT_PIPELINES",
+            "LARP_STRICT_PRESENT_SYNC",
+            "LARP_COMPILER_GUARD",
+            "LARP_RESIDENCY_PRIORITY",
+            "LARP_RESIDENCY_ALIAS_POOL",
         ] {
             assert!(set.iter().any(|k| k == key), "{key} not set by the test launch");
         }
+        assert!(
+            !set.iter().any(|k| k == "LARP_GUARD_RT_DISPATCH"),
+            "LARP_GUARD_RT_DISPATCH must stay suppressed when RT is off"
+        );
         for key in &set {
             assert!(is_managed_larp_env(key), "{key} is set by prepare_command but not managed");
         }
+
+        // RT on + async wait emits LARP_GUARD_RT_DISPATCH and LARP_PIPELINE_WAIT_MS=0.
+        config.launch.rt = "hardware".into();
+        config.launch.pipeline_wait_mode = "async".into();
+        let child_rt = prepare_command(&config, &root, Kind::Play).unwrap();
+        let get_rt_env = |name: &str| {
+            child_rt
+                .get_envs()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .and_then(|(_, v)| v.map(|val| val.to_string_lossy().into_owned()))
+        };
+        assert_eq!(get_rt_env("LARP_GUARD_RT_DISPATCH").as_deref(), Some("1"));
+        assert_eq!(get_rt_env("LARP_PIPELINE_WAIT_MS").as_deref(), Some("0"));
+        assert_eq!(get_rt_env("LARP_WAIT_PIPELINES"), None);
 
         // Disabled overlay always emits LARP_PERF_OVERLAY=0 even when perf_start_mode was stale.
         config.launch.perf_overlay = false;

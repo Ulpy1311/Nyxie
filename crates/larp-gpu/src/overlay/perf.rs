@@ -475,8 +475,9 @@ mod sampler {
         minute: VecDeque<f32>,
         minute_ms: f32,
         refreshed: Option<Instant>,
-        /// The presents' count at the last refreshes, oldest first.
+        /// The presents' count at the last refreshes (1s and 60s windows), oldest first.
         presents: VecDeque<(Instant, u64)>,
+        minute_presents: VecDeque<(Instant, u64)>,
     }
 
     impl Sampler {
@@ -489,6 +490,7 @@ mod sampler {
                 minute_ms: 0.0,
                 refreshed: None,
                 presents: VecDeque::with_capacity(PRESENT_SAMPLES + 1),
+                minute_presents: VecDeque::with_capacity(256),
             }
         }
 
@@ -507,6 +509,7 @@ mod sampler {
             self.times.clone_from(&from.times);
             self.minute.clone_from(&from.minute);
             self.presents.clone_from(&from.presents);
+            self.minute_presents.clone_from(&from.minute_presents);
         }
     }
 
@@ -669,9 +672,15 @@ mod sampler {
             return;
         }
         s.refreshed = Some(now);
-        s.presents.push_back((now, PRESENTS.load(Ordering::Relaxed)));
+        let present_total = PRESENTS.load(Ordering::Relaxed);
+        s.presents.push_back((now, present_total));
         if s.presents.len() > PRESENT_SAMPLES {
             s.presents.pop_front();
+        }
+        s.minute_presents.push_back((now, present_total));
+        let minute_window = Duration::from_secs_f32(LOWS_OVER_MS / 1000.0);
+        while s.minute_presents.len() > 2 && now.duration_since(s.minute_presents[1].0) >= minute_window {
+            s.minute_presents.pop_front();
         }
         if start_worker() {
             stage(s);
@@ -906,13 +915,10 @@ mod sampler {
         fn deck(&self) -> DeckData {
             let each = crate::dlssfg::generated_each();
             let xess = crate::xefg::status().map(|(_, shown_each)| shown_each);
+            let fg_active = each > 0 || xess.is_some();
             let shown = match (self.presents.front(), self.presents.back()) {
-                (Some(&(t0, c0)), Some(&(t1, c1))) if (each > 0 || xess.is_some()) && t1 > t0 => {
-                    let rate = (c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64();
-                    Some(match xess {
-                        Some(shown_each) => rate * f64::from(shown_each),
-                        None => rate,
-                    })
+                (Some(&(t0, c0)), Some(&(t1, c1))) if fg_active && t1 > t0 => {
+                    Some((c1.saturating_sub(c0)) as f64 / t1.duration_since(t0).as_secs_f64())
                 }
                 _ => None,
             };
@@ -934,10 +940,10 @@ mod sampler {
                 frame_ms_now
             };
             let avg_fps = avg_ms.map(|m| (1000.0 / m.max(0.001)).round() as u32);
-            let avg_fg_fps = match (avg_ms, shown, base_fps_f) {
-                (Some(am), Some(s), Some(bf)) if bf > 0.5 => {
-                    let mult = s as f32 / bf;
-                    Some(((1000.0 / am.max(0.001)) * mult).round() as u32)
+            let avg_fg_fps = match (self.minute_presents.front(), self.minute_presents.back()) {
+                (Some(&(t0, c0)), Some(&(t1, c1))) if fg_active && t1 > t0 => {
+                    let rate = (c1.saturating_sub(c0)) as f64 / t1.duration_since(t0).as_secs_f64();
+                    Some(rate.round() as u32)
                 }
                 _ => None,
             };
@@ -1093,11 +1099,7 @@ mod sampler {
             let xess = crate::xefg::status().map(|(_, shown_each)| shown_each);
             let shown = match (self.presents.front(), self.presents.back()) {
                 (Some(&(t0, c0)), Some(&(t1, c1))) if (each > 0 || xess.is_some()) && t1 > t0 => {
-                    let rate = (c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64();
-                    Some(match xess {
-                        Some(shown_each) => rate * f64::from(shown_each),
-                        None => rate,
-                    })
+                    Some((c1.saturating_sub(c0)) as f64 / t1.duration_since(t0).as_secs_f64())
                 }
                 _ => None,
             };

@@ -1,7 +1,8 @@
 //! The offline batch: every shader found goes through the translator, and
 //! what it cannot handle yet is tallied (decision 0003).
 
-use std::collections::{BTreeMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -166,6 +167,48 @@ impl Tally {
 struct Checks<'a> {
     validator: Option<Validator>,
     host: Option<&'a (Host, emit::HostShader)>,
+    stubs: VertexStubs,
+}
+
+#[derive(Default)]
+struct VertexStubs(VecDeque<(Box<[u8]>, emit::HostShader)>);
+
+impl VertexStubs {
+    const LIMIT: usize = 16;
+
+    // stub_vs reads only the pixel shader's ISG1. Keep the last few signatures
+    // on each worker, without retaining the pixel shaders themselves.
+    fn vertex(&mut self, ps: &emit::HostShader) -> Result<Cow<'_, emit::HostShader>, String> {
+        let container = Container::parse(&ps.dxil).map_err(|e| e.to_string())?;
+        let Some(input) = container.part(FourCC::ISG1) else {
+            return host::stub_vs(ps).map(Cow::Owned);
+        };
+        if let Some(i) = self.0.iter().position(|(key, _)| key.as_ref() == input.data) {
+            return Ok(Cow::Borrowed(&self.0[i].1));
+        }
+        let vs = host::stub_vs(ps)?;
+        if input.data.len() + vs.dxil.capacity() > 16 * 1024 {
+            return Ok(Cow::Owned(vs));
+        }
+        if self.0.len() == Self::LIMIT {
+            self.0.pop_front();
+        }
+        self.0.push_back((input.data.into(), vs));
+        Ok(Cow::Borrowed(&self.0.back().unwrap().1))
+    }
+}
+
+fn check_pipeline(
+    (h, stub_ps): &(Host, emit::HostShader),
+    shader: &emit::HostShader,
+    stubs: &mut VertexStubs,
+) -> Result<(), String> {
+    match shader.stage {
+        HwStage::Vs => h.pipeline(shader, stub_ps).map(drop),
+        HwStage::Cs => h.compute_pipeline(shader).map(drop),
+        HwStage::Ms => h.mesh_pipeline(shader, stub_ps).map(drop),
+        _ => h.pipeline(stubs.vertex(shader)?.as_ref(), shader).map(drop),
+    }
 }
 
 pub fn run(
@@ -199,7 +242,13 @@ pub fn run(
     }
     let device = open_host(pipelines, Host::new)?.map(|h| (h, host::stub_ps()));
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let threads = worker_threads(jobs, logical, pipelines, larp_gpu::pipeline::compile_slots);
+    let threads = worker_threads(
+        jobs,
+        logical,
+        pipelines,
+        larp_gpu::pipeline::host_is_amd(),
+        larp_gpu::pipeline::compile_slots,
+    );
     let seen = Mutex::new(HashSet::new());
     let total = Mutex::new(Tally::default());
     for root in &paths {
@@ -230,6 +279,7 @@ pub fn run(
                         .then(|| Validator::load(dll.as_deref()).ok())
                         .flatten(),
                     host: device,
+                    stubs: VertexStubs::default(),
                 };
                 while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
                     translate(job, entry.path(), &seen, &mut t, &mut checks);
@@ -585,13 +635,8 @@ fn check(
             &shader.dxil,
         );
     }
-    if let Some((h, stub_ps)) = checks.host {
-        let made = match shader.stage {
-            HwStage::Vs => h.pipeline(&shader, stub_ps).map(drop),
-            HwStage::Cs => h.compute_pipeline(&shader).map(drop),
-            HwStage::Ms => h.mesh_pipeline(&shader, stub_ps).map(drop),
-            _ => host::stub_vs(&shader).and_then(|vs| h.pipeline(&vs, &shader).map(drop)),
-        };
+    if let Some(dev) = checks.host {
+        let made = check_pipeline(dev, &shader, &mut checks.stubs);
         match made {
             Ok(()) => {
                 *counter(t, shader.stage, 3) += 1;
@@ -832,30 +877,49 @@ fn open_host<H>(pipelines: bool, make: impl FnOnce() -> Result<H, String>) -> Re
 
 /// Runs `work` on `threads` threads at once, each given the one `host`.
 fn pool<H: Sync>(threads: usize, host: Option<&H>, work: impl Fn(Option<&H>) + Sync) {
-    std::thread::scope(|s| {
-        for _ in 0..threads {
-            s.spawn(|| work(host));
-        }
+    std::thread::scope(|scope| {
+        spawn_workers(scope, threads, || work(host)).expect("spawn shader worker");
     });
+}
+
+/// Fast preparation and translation-only jobs still translate shader cache misses.
+fn spawn_workers<'scope, 'env: 'scope>(
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+    threads: usize,
+    work: impl Fn() + Copy + Send + 'scope,
+) -> std::io::Result<()> {
+    for _ in 0..threads {
+        larp_gpu::pipeline::worker_builder().spawn_scoped(scope, work)?;
+    }
+    Ok(())
 }
 
 /// How many threads translate (`jobs`, else every one of `logical`
 /// processors). With `pipelines` each also has the host driver compile,
 /// which commits memory of its own: at most as many as a run's workers
-/// (three quarters of the processors, 2 to 24, `larp_gpu::pipeline`; an
-/// explicit `jobs` 1 to 24, as `LARP_PIPELINE_WORKERS` is), and of those
-/// what the commit headroom allows (`slots`,
+/// (three quarters of the processors, 2 to 24, at most 8 on an AMD card
+/// (`amd`), `larp_gpu::pipeline`; an explicit `jobs` 1 to 24, as
+/// `LARP_PIPELINE_WORKERS` is), and of those what the commit headroom
+/// allows (`slots`,
 /// `larp_gpu::pipeline::compile_slots`). At least one.
 fn worker_threads(
     jobs: Option<usize>,
     logical: usize,
     pipelines: bool,
+    amd: bool,
     slots: impl Fn(usize) -> usize,
 ) -> usize {
     if !pipelines {
         return jobs.unwrap_or(logical).max(1);
     }
-    let wanted = jobs.map_or_else(|| (logical * 3 / 4).clamp(2, 24), |j| j.clamp(1, 24));
+    let wanted = jobs.map_or_else(
+        || {
+            // AMD's compiler (`amdxc64`) crashed with more at once (larp #208).
+            let n = (logical * 3 / 4).clamp(2, 24);
+            if amd { n.min(8) } else { n }
+        },
+        |j| j.clamp(1, 24),
+    );
     slots(wanted).clamp(1, wanted)
 }
 
@@ -1006,7 +1070,13 @@ pub fn prepare_shaders(
     }
 
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let threads = worker_threads(jobs, logical, pipelines, larp_gpu::pipeline::compile_slots);
+    let threads = worker_threads(
+        jobs,
+        logical,
+        pipelines,
+        larp_gpu::pipeline::host_is_amd(),
+        larp_gpu::pipeline::compile_slots,
+    );
     let done = AtomicUsize::new(0);
     let ok_count = AtomicUsize::new(0);
     let pipe_count = AtomicUsize::new(0);
@@ -1019,6 +1089,7 @@ pub fn prepare_shaders(
     let prepare = |batch: &[Vec<u8>]| {
         let next = AtomicUsize::new(0);
         pool(threads.min(batch.len()), device.as_ref(), |device| {
+            let mut stubs = VertexStubs::default();
             while let Some(bytes) = batch.get(next.fetch_add(1, Ordering::Relaxed)) {
                 match larp_hle::modules::d3d12x::warm_container_reported(bytes) {
                     Ok((shader, hit)) => {
@@ -1034,17 +1105,10 @@ pub fn prepare_shaders(
                             }
                         } else {
                             compiled_count.fetch_add(1, Ordering::Relaxed);
-                            if let Some((h, stub_ps)) = device {
-                                let made = match shader.stage {
-                                    HwStage::Vs => h.pipeline(&shader, stub_ps).map(drop),
-                                    HwStage::Cs => h.compute_pipeline(&shader).map(drop),
-                                    HwStage::Ms => h.mesh_pipeline(&shader, stub_ps).map(drop),
-                                    _ => host::stub_vs(&shader)
-                                        .and_then(|vs| h.pipeline(&vs, &shader).map(drop)),
-                                };
-                                if made.is_ok() {
-                                    pipe_count.fetch_add(1, Ordering::Relaxed);
-                                }
+                            if let Some(dev) = device
+                                && check_pipeline(dev, &shader, &mut stubs).is_ok()
+                            {
+                                pipe_count.fetch_add(1, Ordering::Relaxed);
                             }
                         }
                     }
@@ -1146,19 +1210,98 @@ mod tests {
     #[test]
     fn workers_making_pipelines_are_bounded_by_commit_headroom() {
         // Translation alone: every logical processor, or as asked.
-        assert_eq!(worker_threads(None, 32, false, |_| 1), 32);
-        assert_eq!(worker_threads(Some(5), 32, false, |_| 1), 5);
+        assert_eq!(worker_threads(None, 32, false, false, |_| 1), 32);
+        assert_eq!(worker_threads(Some(5), 32, false, false, |_| 1), 5);
         // With pipelines: the runtime's worker count at most, then the
         // commit headroom's slots.
-        assert_eq!(worker_threads(None, 32, true, |n| n), 24);
-        assert_eq!(worker_threads(None, 8, true, |n| n), 6);
-        assert_eq!(worker_threads(None, 32, true, |n| n.min(3)), 3);
-        assert_eq!(worker_threads(Some(64), 32, true, |n| n.min(4)), 4);
+        assert_eq!(worker_threads(None, 32, true, false, |n| n), 24);
+        assert_eq!(worker_threads(None, 32, true, true, |n| n), 8);
+        assert_eq!(worker_threads(None, 8, true, false, |n| n), 6);
+        assert_eq!(worker_threads(None, 32, true, false, |n| n.min(3)), 3);
+        assert_eq!(worker_threads(Some(64), 32, true, false, |n| n.min(4)), 4);
         // An explicit --jobs is held to the runtime's 24 workers at most too.
-        assert_eq!(worker_threads(Some(64), 32, true, |n| n), 24);
-        assert_eq!(worker_threads(Some(3), 32, true, |n| n), 3);
-        assert_eq!(worker_threads(Some(0), 32, true, |_| 0), 1);
-        assert_eq!(worker_threads(None, 1, false, |n| n), 1);
+        assert_eq!(worker_threads(Some(64), 32, true, false, |n| n), 24);
+        assert_eq!(worker_threads(Some(3), 32, true, false, |n| n), 3);
+        assert_eq!(worker_threads(Some(0), 32, true, false, |_| 0), 1);
+        assert_eq!(worker_threads(None, 1, false, false, |n| n), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn offline_workers_use_the_requested_stack_without_a_device() {
+        // Use a child so other tests never see a changed environment.
+        const CHILD: &str = "NYXIE_TEST_OFFLINE_STACK";
+        if std::env::var_os(CHILD).is_none() {
+            let test = std::thread::current();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test.name().unwrap()])
+                .env(CHILD, "1")
+                .env("LARP_WORKER_STACK_MB", "12")
+                .env("RUST_MIN_STACK", "2097152")
+                .output()
+                .unwrap();
+            let report = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && report.contains("1 passed"), "{report}");
+            return;
+        }
+        let reserved = std::sync::OnceLock::new();
+        pool::<Device>(1, None, |_| {
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
+            }
+            let (mut low, mut high) = (0, 0);
+            // SAFETY: both output pointers refer to live, distinct pointer-sized integers.
+            unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+            reserved.set(high - low).unwrap();
+        });
+        assert_eq!(reserved.into_inner(), Some(12 << 20), "unexpected worker stack reservation");
+    }
+
+    #[test]
+    fn vertex_stubs_reuse_matching_inputs_and_evict_old_entries() {
+        let mut stubs = VertexStubs::default();
+        let mut ps = host::stub_ps();
+        let first = stubs.vertex(&ps).unwrap().dxil.as_ptr();
+        ps.dxil[4] ^= 1;
+        assert_eq!(first, stubs.vertex(&ps).unwrap().dxil.as_ptr());
+
+        ps.dxil = vec![0; 32];
+        ps.dxil[..4].copy_from_slice(b"DXBC");
+        ps.dxil[28] = 1;
+        ps.dxil.extend(36u32.to_le_bytes());
+        ps.dxil.extend(b"ISG1");
+        for word in [52u32, 1, 8, 0, 40, 0, 0, 3, 0, 15, 0] {
+            ps.dxil.extend(word.to_le_bytes());
+        }
+        ps.dxil.extend(b"TEXCOORD\0\0\0\0");
+        ps.dxil[24] = ps.dxil.len() as u8;
+        for index in 0..VertexStubs::LIMIT {
+            ps.dxil[60] = index as u8;
+            assert_eq!(*stubs.vertex(&ps).unwrap(), host::stub_vs(&ps).unwrap());
+        }
+        assert_eq!(stubs.0.len(), VertexStubs::LIMIT);
+        assert!(stubs.0.iter().all(|(key, _)| key.len() == 52));
+    }
+
+    #[test]
+    fn invalid_absent_and_oversized_signatures_do_not_populate_the_stub_cache() {
+        let mut ps = host::stub_ps();
+        let input = Container::parse(&ps.dxil).unwrap().part(FourCC::ISG1).unwrap().offset;
+        let mut stubs = VertexStubs::default();
+        ps.dxil[input + 4..input + 8].fill(0);
+        assert_eq!(stubs.vertex(&ps).unwrap_err(), host::stub_vs(&ps).unwrap_err());
+
+        ps.dxil[input..input + 4].copy_from_slice(b"NONE");
+        assert_eq!(*stubs.vertex(&ps).unwrap(), host::stub_vs(&ps).unwrap());
+
+        ps.dxil[input..input + 4].copy_from_slice(b"ISG1");
+        ps.dxil.resize(input + 8 + 16384, 0);
+        let len = ps.dxil.len() as u32;
+        ps.dxil[24..28].copy_from_slice(&len.to_le_bytes());
+        ps.dxil[input + 4..input + 8].copy_from_slice(&16384u32.to_le_bytes());
+        assert_eq!(*stubs.vertex(&ps).unwrap(), host::stub_vs(&ps).unwrap());
+        assert!(stubs.0.is_empty());
     }
 
     #[test]

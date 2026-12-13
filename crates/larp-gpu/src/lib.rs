@@ -30,6 +30,7 @@ pub mod nvprofile;
 mod pix;
 mod made;
 mod heaps;
+mod refill;
 mod sparse;
 pub mod cardmem;
 mod hostmem;
@@ -115,6 +116,8 @@ pub mod rootsize;
 mod renderopt;
 mod rt;
 mod sampler;
+mod sessionwatch;
+pub mod tdr;
 pub mod shader_cache;
 pub mod shader_replace;
 pub mod sharpen;
@@ -148,7 +151,8 @@ mod writers;
 
 pub use host::{
     alt_enter, ask_display_mode, closes_game_window, display_mode_status, on_background_thread, on_every_report,
-    on_failure, on_frame_thread, on_report, on_window_gone, on_window_input, set_frame_threads, window_input,
+    on_failure, on_frame_thread, on_report, on_window_gone, on_window_input, prepare_offline_host,
+    set_frame_threads, window_input,
 };
 pub use hostmem::title_wc_heap;
 pub use titleviews::title_memory_view;

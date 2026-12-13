@@ -99,6 +99,11 @@ pub struct LaunchOptions {
     pub dstorage_cache_gb: Option<u64>,
     pub use_mfg_unlocker: bool,
     pub mfg_unlocker: PathBuf,
+    pub pipeline_wait_mode: String,
+    pub present_sync_mode: String,
+    pub rt_dispatch_guard: bool,
+    pub compiler_guard: bool,
+    pub residency_priority: bool,
 }
 
 impl Default for LaunchOptions {
@@ -163,6 +168,11 @@ impl Default for LaunchOptions {
             dstorage_cache_gb: None,
             use_mfg_unlocker: true,
             mfg_unlocker: PathBuf::new(),
+            pipeline_wait_mode: "budget".into(),
+            present_sync_mode: "bounded".into(),
+            rt_dispatch_guard: false,
+            compiler_guard: true,
+            residency_priority: true,
         }
     }
 }
@@ -483,6 +493,17 @@ impl Config {
         ensure!(
             matches!(options.rt.as_str(), "hardware" | "off"),
             "Choose a ray tracing mode"
+        );
+        ensure!(
+            matches!(
+                options.pipeline_wait_mode.as_str(),
+                "budget" | "strict" | "async"
+            ),
+            "Choose a supported pipeline wait mode"
+        );
+        ensure!(
+            matches!(options.present_sync_mode.as_str(), "bounded" | "strict"),
+            "Choose a supported present sync mode"
         );
         ensure!(
             matches!(
@@ -871,6 +892,11 @@ mod tests {
         let mut config = Config::initial(dir.path());
         config.launch.resolution = "2560x1440".into();
         config.launch.card_budget = Some(6144);
+        config.launch.pipeline_wait_mode = "async".into();
+        config.launch.present_sync_mode = "strict".into();
+        config.launch.rt_dispatch_guard = true;
+        config.launch.compiler_guard = false;
+        config.launch.residency_priority = false;
         config.theme.preset = "paper".into();
         config
             .theme

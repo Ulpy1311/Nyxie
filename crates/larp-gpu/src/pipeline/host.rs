@@ -19,6 +19,8 @@ use windows::core::{Interface, PCSTR};
 use super::{Shader, Translated};
 use crate::host::host;
 
+use super::compiler_guard::PipelineDesc;
+
 /// A stream's graphics state, owned (the title's stream lives only for the
 /// creation call). Subobjects the stream leaves out keep D3D12's defaults.
 pub(crate) struct GraphicsState {
@@ -1131,8 +1133,9 @@ impl HostPipeline {
                 "compute",
                 // SAFETY: the description points at live data; the cached
                 // blob outlives the call.
-                |cached| unsafe {
-                    host.device.CreateComputePipelineState(&*with_cached(&desc, cached, |d, c| d.CachedPSO = c))
+                |attempt| unsafe {
+                    let desc = with_cached(&desc, attempt.cached, |d, c| d.CachedPSO = c);
+                    attempt.create(PipelineDesc::Compute(&host.device, &*desc))
                 },
             );
             let pso = match made {
@@ -1349,8 +1352,9 @@ impl HostPipeline {
                 "graphics",
                 // SAFETY: the description points at live data; the cached
                 // blob outlives the call.
-                |cached| unsafe {
-                    host.device.CreateGraphicsPipelineState(&*with_cached(desc, cached, |d, c| d.CachedPSO = c))
+                |attempt| unsafe {
+                    let desc = with_cached(desc, attempt.cached, |d, c| d.CachedPSO = c);
+                    attempt.create(PipelineDesc::Graphics(&host.device, &*desc))
                 },
             )
         };
@@ -1507,22 +1511,22 @@ fn stream_pipeline<S>(
     super::blobs::pipeline(
         name,
         kind,
-        |cached| match cached {
+        |attempt| match attempt.cached {
             // SAFETY: the stream holds whole subobjects pointing at live data.
-            None => unsafe { device.CreatePipelineState(&desc) },
+            None => unsafe { attempt.create(PipelineDesc::Stream(&device, &desc)) },
             Some(_) => {
                 let mut with = Cached {
                     // SAFETY: subobjects of plain data and borrowed
                     // pointers, copied bit for bit and never dropped.
                     stream: std::mem::ManuallyDrop::new(unsafe { std::ptr::read(&*stream) }),
-                    cached: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO, cached_pso(cached)),
+                    cached: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO, cached_pso(attempt.cached)),
                 };
                 let desc = D3D12_PIPELINE_STATE_STREAM_DESC {
                     SizeInBytes: size_of::<Cached<S>>(),
                     pPipelineStateSubobjectStream: std::ptr::from_mut(&mut with).cast(),
                 };
                 // SAFETY: as above; the cached blob outlives the call.
-                unsafe { device.CreatePipelineState(&desc) }
+                unsafe { attempt.create(PipelineDesc::Stream(&device, &desc)) }
             }
         },
     )

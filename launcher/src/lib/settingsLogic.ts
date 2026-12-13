@@ -113,7 +113,11 @@ export function getFieldCompatibility(key: string, ctx: CompatContext): FieldCom
     }
   }
 
-  if (key === 'rrPreset' || key === 'rtFastTrace' || key === 'rtDenoiser') {
+  if (key === 'compilerGuard' && !amd) {
+    return { disabled: true, reason: 'Applies to AMD Radeon GPUs (automatically skipped on NVIDIA/Intel).' }
+  }
+
+  if (key === 'rrPreset' || key === 'rtFastTrace' || key === 'rtDenoiser' || key === 'rtDispatchGuard') {
     if (rtOff) return { disabled: true, reason: 'Hardware Ray Tracing is Off.' }
     if (key === 'rrPreset' && effVal(ctx.values, 'ray_reconstruction') !== 'on') {
       return { disabled: true, reason: 'Enable Ray Reconstruction first.' }

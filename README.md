@@ -56,6 +56,8 @@ Run `.\nyxie.exe config` to inspect active data and cache paths. Both default to
 - **Frame generation:** NVIDIA Streamline DLSS-G (`2x`-`6x`, native on RTX 40/50 or via MFG-Unlocker on RTX 20/30/40), AMD FSR FG (`2x` on any GPU), and Intel XeFG (`2x` on any GPU, up to `4x` on Intel Arc).
 - **Low latency:** **NVIDIA Reflex** (Plus Boost and Reflex 2 Frame Warp when `nvngx_latewarp.dll` is present), **AMD Anti-Lag 2** DX12 (`amdxc64.dll`), and **Intel XeLL** (`libxell.dll`), automatically gated by detected GPU vendor.
 
+- **Engine & VRAM stability:** Includes 4 ms per-frame pipeline compilation wait budgeting (`LARP_PIPELINE_WAIT_MS` / `LARP_WAIT_PIPELINES=1`), bounded Present fence waits (2 ms default or 25 ms under `LARP_STRICT_PRESENT_SYNC=1`), WDDM heap residency management & alias heap pooling (`LARP_RESIDENCY_PRIORITY`, `LARP_RESIDENCY_ALIAS_POOL`), optional RT indirect dispatch guard (`LARP_GUARD_RT_DISPATCH=1`), automatic AMD SEH shader-compiler guard (`LARP_COMPILER_GUARD`), DirectStorage decompression caching, and page-safe VEH crash telemetry.
+
 ### Multi-aspect resolutions up to 8K & built-in VI-Ultrawide
 
 - Unified resolution dropdown from `1024x768` up to **`7680x4320` (8K)** across `16:9`, `16:10`, `21:9`, `32:9`, `4:3`, and `5:4` (`Native` resolves automatically to your primary monitor dimensions).
@@ -105,6 +107,11 @@ Restart the game after changing any environment variable:
 
 | Variable | Effect |
 | --- | --- |
+| `LARP_WAIT_PIPELINES=1` | Block every draw until its D3D12 PSO finishes compiling (`0` / unset uses the 4 ms per-frame wait budget). |
+| `LARP_STRICT_PRESENT_SYNC=1` | Extend the Present queue fence hold up to 25 ms (unset uses 2 ms bounded wait). |
+| `LARP_GUARD_RT_DISPATCH=1` | Skip RT indirect compute dispatches when acceleration structures or mesh shaders are unavailable. |
+| `LARP_COMPILER_GUARD=0` | Disable automatic AMD SEH fault guard around driver PSO creation. |
+| `LARP_RESIDENCY_PRIORITY=0` | Disable WDDM heap residency priority demotion under VRAM pressure. |
 | `LARP_HITCH_MS=100` | Log frames of 100 ms or longer (`0` disables hitch logs). |
 | `LARP_THIN_PRIORITY=normal` | Keep default translator thread priority and power policy. |
 | `LARP_BG_ECORES=0` | Disable efficiency-core pinning on hybrid CPUs. |

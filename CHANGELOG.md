@@ -1,11 +1,18 @@
 # Changelog
 
-> Maintainer note: Nyxie release entries (`1.1.0`, `1.0.0`, and earlier `5.x`/`6.x`
+> Maintainer note: Nyxie release entries (`1.2.0`, `1.1.0`, `1.0.0`, and earlier `5.x`/`6.x`
 > dev snapshots, newest first) sit on top; upstream history below them is preserved
 > verbatim. Version sync is enforced by `scripts/build-release.ps1`: root workspace
 > `Cargo.toml`, `launcher/src-tauri/Cargo.toml`, `tauri.conf.json`, `launcher/package.json`,
 > both `Cargo.lock` files, and the first `##` heading here must all agree. Keep shader-cache
 > compatibility intact before syncing any newer upstream runtime snapshot.
+
+## 1.2.0 - Pipeline sync accuracy, multi-vendor stability, DirectStorage cache & memory safety
+
+Comprehensive runtime accuracy, VRAM stability, and memory-safety update on top of `v1.1.0` while keeping DXIL shader cache compatibility intact (`crates/larp-shader` and `crates/larp-gpu/src/shader_cache.rs` untouched):
+- **Pipeline, Present & Frame Generation Sync Accuracy (`larp-gpu`):** Replaced immediate async draw skipping during PSO creation with a 4 ms per-frame wait budget (`LARP_PIPELINE_WAIT_MS`) and skipped-draw telemetry in `LARP_IMAGE_TELEMETRY`, added bounded Present fence waiting (`LARP_PRESENT_WAIT_MS`, 2 ms default or 25 ms under `LARP_STRICT_PRESENT_SYNC=1`), exposed `LARP_GUARD_RT_DISPATCH=1` for guarding RT indirect dispatches without hidden default stalls, and fixed Streamline / XeFG Frame Generation overlay readouts so generated frame multipliers are reported accurately without raw estimator drift.
+- **NVIDIA, AMD & Intel Portability (`larp-gpu`, `apps/larp`):** Enabled WDDM heap residency priority demotion (`LARP_RESIDENCY_PRIORITY`) and aliased transient resource heap pooling (`LARP_RESIDENCY_ALIAS_POOL`) to prevent VRAM collapse on 8 to 12 GB cards, enabled AMD SEH shader-compiler fault guards (`LARP_COMPILER_GUARD`) and 8-worker translation/warmup caps (`pipeline::host_is_amd`), allowed Streamline XeFG runtime fallback, and exposed these controls in the launcher under **Ray tracing** and **Engine & launch** (`pipelineWaitMode`, `presentSyncMode`, `rtDispatchGuard`, `compilerGuard`, `residencyPriority`).
+- **DirectStorage Cache, Input Polish & Crash/Save Safety (`larp-hle`, `larp-loader`):** Ported bounded DirectStorage zlib inflation caching (`inflate_cache`), unified `GameInput` haptics/feedback muting (`+0x230` volume slider), DualSense `0.95` full-press trigger curve (`FULL_PRESS`), mouse-button click retention across frame hitches, transactional `xgamesave` flushing on `kernel::exit` and console close events (`lifecycle::drain_saves`), `#894` page-boundary safe VEH crash memory reads (`crash.rs`), and pre-translation crash handler wiring.
 
 ## 1.1.0 - Launcher React remake, action-first controls, vendor latency & blur/resolution overhaul
 

@@ -227,6 +227,12 @@ impl Front {
         {
             recording.abandoned.store(true, Release);
         }
+        for (op, args) in commands(&self.words) {
+            if op == UPLOAD {
+                // SAFETY: `allocate_upload` stores each boxed Upload once.
+                unsafe { drop(Box::from_raw(args[0] as *mut Upload)) };
+            }
+        }
         self.words.clear();
         self.last_ref = 0;
         let refs = std::mem::take(&mut self.refs);
@@ -654,8 +660,19 @@ impl Drop for Recording {
 }
 
 /// A list of ours, closed (opened by its stream's first call, a reset).
+/// Matches the queue compute type expected by `kind`.
 fn back_list(kind: u32) -> This {
-    if let Some(back) = held(&BACKS).pop() {
+    let compute = super::compute_for(kind);
+    let kept = {
+        let mut backs = held(&BACKS);
+        let at = backs.iter().rposition(|&back| {
+            // SAFETY: a list of ours nobody uses.
+            let host = unsafe { &(*(back as *const List)).host };
+            host.as_ref().is_some_and(|host| host.compute == compute)
+        });
+        at.map(|at| backs.swap_remove(at))
+    };
+    if let Some(back) = kept {
         // SAFETY: a list of ours nobody uses.
         unsafe { (*(back as *mut List)).kind = kind };
         return back as This;
@@ -724,7 +741,7 @@ fn start() {
                 recording.run_guarded();
             }
         };
-        if let Err(e) = std::thread::Builder::new().name(format!("larp-list-{i}")).spawn(worker) {
+        if let Err(e) = crate::pipeline::worker_builder().name(format!("larp-list-{i}")).spawn(worker) {
             tracing::warn!(error = %e, "deferred lists: a thread less to translate them");
         }
     }
@@ -1185,7 +1202,13 @@ extern "system" fn list_reset_x(this: This, allocator: This, pipeline: This, _fl
 
 /// A block handed out by [`allocate_upload`]: ours until the list of ours
 /// takes it (its stream's `UPLOAD`).
-struct Upload(Vec<u8>, u64, u64);
+struct Upload {
+    block: Vec<u8>,
+    place: u64,
+    size: u64,
+    #[cfg(test)]
+    _lifetime: Option<Arc<()>>,
+}
 
 /// As [`super::allocate_upload`]: the block is made now (the title writes
 /// it at once); the list of ours keeps it and its state is told its range
@@ -1210,7 +1233,13 @@ extern "system" fn allocate_upload(this: This, size: u32, alignment: u32) -> *mu
         return place;
     }
     // (Moving the vector keeps its heap block where it is.)
-    let upload = Box::new(Upload(block, place as u64, size));
+    let upload = Box::new(Upload {
+        block,
+        place: place as u64,
+        size,
+        #[cfg(test)]
+        _lifetime: None,
+    });
     f.put(UPLOAD, &[Box::into_raw(upload) as u64]);
     place
 }
@@ -1480,23 +1509,30 @@ extern "system" fn copy_texture_region_x(
 // ---------------------------------------------------------------------------
 // The calls made of the words.
 
+#[inline]
+fn commands(mut stream: &[u64]) -> impl Iterator<Item = (u64, &[u64])> {
+    std::iter::from_fn(move || {
+        let (&header, rest) = stream.split_first()?;
+        let (args, next) = rest.split_at(((header >> 16) as usize).min(rest.len()));
+        stream = next;
+        Some((header & 0xffff, args))
+    })
+}
+
 /// Makes the calls of a stream on `list`: how many, and whether the last
 /// one closed it. A recording let go of passes its calls over (all but
 /// its reset and close, and the upload blocks it took).
 fn translate(list: This, stream: &[u64], abandoned: &AtomicBool) -> (u64, bool) {
-    let (mut i, mut calls, mut closed) = (0, 0, false);
+    let (mut calls, mut closed) = (0, false);
     let mut skip = abandoned.load(Acquire);
-    while i < stream.len() {
-        let (op, len) = (stream[i] & 0xffff, (stream[i] >> 16) as usize);
-        let w = &stream[i + 1..(i + 1 + len).min(stream.len())];
-        i += 1 + len;
+    for (op, w) in commands(stream) {
         calls += 1;
         if calls % 64 == 0 {
             skip = abandoned.load(Acquire);
         }
         if op == UPLOAD {
             // SAFETY: made by `allocate_upload`, named once.
-            let Upload(block, place, size) = *unsafe { Box::from_raw(w[0] as *mut Upload) };
+            let Upload { block, place, size, .. } = *unsafe { Box::from_raw(w[0] as *mut Upload) };
             // SAFETY: a list of ours, which this thread translates.
             let back = unsafe { &mut *list.cast_mut().cast::<List>() };
             back.uploads.lock().unwrap_or_else(|e| e.into_inner()).push(block);
@@ -1863,6 +1899,34 @@ mod upload_tests {
         unsafe { std::ptr::write_bytes(place, 0xab, 100) };
         assert_eq!(list.thin.unrecorded.len(), 1);
         assert!(list.thin.words.is_empty(), "nothing is written down on a closed list");
+    }
+
+    #[test]
+    fn reset_and_drop_release_only_unhanded_uploads() {
+        use super::{Front, Upload, UPLOAD, RESET};
+        use std::sync::Arc;
+
+        let owners = Arc::new(());
+        let record = |front: &mut Front| {
+            let upload = Box::new(Upload {
+                block: vec![0; 64],
+                place: 0,
+                size: 64,
+                _lifetime: Some(owners.clone()),
+            });
+            front.put(UPLOAD, &[Box::into_raw(upload) as u64]);
+        };
+        let mut front = Front::default();
+        front.begin(0, std::ptr::null());
+        record(&mut front);
+        front.put(RESET, &[UPLOAD | (1 << 16), 0]);
+        record(&mut front);
+        assert_eq!(Arc::strong_count(&owners), 3);
+        front.begin(0, std::ptr::null());
+        assert_eq!(Arc::strong_count(&owners), 1);
+        record(&mut front);
+        drop(front);
+        assert_eq!(Arc::strong_count(&owners), 1);
     }
 
     #[test]

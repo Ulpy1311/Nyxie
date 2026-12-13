@@ -82,7 +82,7 @@ fn packed_indices_len(d0: u32, d1: u32, records: &[u8]) -> u64 {
         let y = u32::from_le_bytes([r[4], r[5], r[6], r[7]]);
         furthest = furthest.max(u64::from(((x << 2) & 0x1_0000) | (y & 0xFFFF)));
     }
-    if records.is_empty() {
+    if records.is_empty() && (blocks > 0 || d1 > 0) {
         furthest = 0x1FFFF;
     }
     indices + 2 * furthest + 256 + 4
@@ -101,6 +101,13 @@ pub(crate) fn structure_view(view: &crate::descriptor::View) -> Option<u64> {
     crate::descriptor::structure_address(view).filter(|&at| at != 0)
 }
 
+fn write_info(info: *mut u8, sizes: [u64; 3]) {
+    if !info.is_null() {
+        // SAFETY: the title's 24-byte output buffer when non-null.
+        unsafe { info.cast::<[u64; 3]>().write_unaligned(sizes) };
+    }
+}
+
 /// In place of `XboxBvhBuilder::GetRaytracingAccelerationStructurePrebuildInfo(inputs,
 /// stream, info)`: `info` (result, scratch and update scratch sizes, 24 bytes) is the host's
 /// answer for the D3D12 inputs at `inputs` (`crate::rt`). With `LARP_RT=off` the inputs
@@ -108,16 +115,17 @@ pub(crate) fn structure_view(view: &crate::descriptor::View) -> Option<u64> {
 pub extern "system" fn prebuild(this: usize, inputs: *const u8, stream: *const u8, info: *mut u8) {
     let _zone = larp_tracy::zone!("ray tracing: the title asks a structure's sizes");
     match crate::rt::prebuild(inputs as u64, stream as u64) {
-        Some(sizes) if !info.is_null() => {
-            // SAFETY: the title's out-parameter, 24 bytes it gave for the answer.
-            unsafe { info.cast::<[u64; 3]>().write_unaligned(sizes) };
-        }
-        Some(_) => {}
+        Some(sizes) => write_info(info, sizes),
         None => {
+            let addr = CONSOLE_PREBUILD.load(Ordering::Acquire);
+            if addr == 0 {
+                write_info(info, [0; 3]);
+                return;
+            }
             // SAFETY: the DLL's function as the title's import was bound (set before any call
             // reaches this hook), called as the title calls it.
             let console: extern "system" fn(usize, *const u8, *const u8, *mut u8) =
-                unsafe { std::mem::transmute(CONSOLE_PREBUILD.load(Ordering::Acquire)) };
+                unsafe { std::mem::transmute(addr) };
             console(this, inputs, stream, info);
         }
     }
@@ -381,5 +389,20 @@ mod tests {
     #[test]
     fn packed_indices_len_falls_back_without_records() {
         assert_eq!(packed_indices_len(3, 2, &[]), 12 + 16 * 3 + 4 * 2 + 2 * 0x1FFFF + 256 + 4);
+    }
+
+    #[test]
+    fn packed_indices_len_of_an_empty_buffer_places_nothing_furthest() {
+        assert_eq!(packed_indices_len(0, 0, &[]), 12 + 256 + 4);
+        assert_eq!(packed_indices_len(1, 0, &[]), 12 + 16 + 2 * 0x1FFFF + 256 + 4);
+        assert_eq!(packed_indices_len(0, 5, &[]), 12 + 4 * 5 + 2 * 0x1FFFF + 256 + 4);
+    }
+
+    #[test]
+    fn prebuild_with_nothing_bound_zeroes_info() {
+        let mut buf = [0xAAu8; 24];
+        super::prebuild(0, std::ptr::null(), std::ptr::null(), buf.as_mut_ptr());
+        assert_eq!(buf, [0u8; 24]);
+        super::prebuild(0, std::ptr::null(), std::ptr::null(), std::ptr::null_mut());
     }
 }

@@ -248,13 +248,19 @@ fn main() -> Result<()> {
             if let Some(n) = std::env::var("LARP_VIEW_LIMIT").ok().and_then(|v| v.parse().ok()) {
                 larp_hle::translate_as_host(n);
             }
+            if pipelines {
+                larp_loader::report_unhandled_crashes();
+            }
             translate::run(paths, validate, pipelines, list, jobs)
         }
         Command::PrepareShaders {
             paths,
             pipelines,
             jobs,
-        } => translate::prepare_shaders(paths, pipelines, jobs),
+        } => {
+            larp_loader::report_unhandled_crashes();
+            translate::prepare_shaders(paths, pipelines, jobs)
+        }
         Command::Run {
             exe,
             unimplemented,

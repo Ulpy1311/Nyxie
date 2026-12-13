@@ -225,13 +225,17 @@ fn sync_active_hooks() {
     larp_loader::ps5_rumble::set_active(active);
 }
 
-fn clear_effects() {
+pub(super) fn clear_triggers() {
     *HOOKED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Triggers::default();
     *LEVELS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Triggers::default();
+}
+
+fn clear_effects() {
+    clear_triggers();
     *TITLE_LIGHTBAR
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
@@ -447,13 +451,16 @@ pub(super) fn resolve_trigger_transition(sent: Triggers, wanted: Triggers) -> Tr
 }
 
 /// The title's trigger levels from `SetRumble` (`params[2]`, `params[3]`).
-pub(super) fn set_levels(left: f32, right: f32) {
+pub(super) fn set_levels(feedback: super::Feedback, left: f32, right: f32) {
     if RELEASING.load(std::sync::atomic::Ordering::Acquire) {
         return;
     }
     let mut levels = LEVELS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !feedback.allows() {
+        return;
+    }
     *levels = Triggers {
         left: vibration(left),
         right: vibration(right),
@@ -705,6 +712,7 @@ unsafe fn capture(base: usize, list: *const std::ffi::c_void) {
     let in_image = |address: usize, size: usize| {
         address >= base && address.saturating_add(size) <= base.saturating_add(IMAGE_MAX)
     };
+    let feedback = super::Feedback::current();
     let mut found = lock_triggers(&HOOKED);
     for index in 0..count as usize {
         // SAFETY: checked pointer array.
@@ -759,9 +767,13 @@ unsafe fn capture(base: usize, list: *const std::ffi::c_void) {
         let bytes = super::ps5_trigger::encode(effect);
         *slot = if bytes[0] == 0x05 { [0; 11] } else { bytes };
     }
-    *HOOKED
+    // Always process lightbar events above, even with feedback muted.
+    let mut hooked = HOOKED
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = found;
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if feedback.allows() {
+        *hooked = found;
+    }
 }
 
 /// The D-pad hat (low nibble of the first button byte): 0 up, clockwise in
@@ -866,6 +878,19 @@ pub(super) fn parse(pad: Sony, report: &[u8], bluetooth: bool) -> Option<PadStat
         right_x: axis(report[sticks + 2]),
         right_y: -axis(report[sticks + 3]),
     })
+}
+
+/// DualSense and DualSense Edge triggers sometimes read slightly short of full
+/// travel under heavy springs or adaptive trigger resistance (243..249 of 255).
+/// Scaling `0.95` to `1.0` keeps hold prompts reliable without changing lighter pulls.
+#[cfg(any(windows, test))]
+const FULL_PRESS: f32 = 0.95;
+
+#[cfg(any(windows, test))]
+fn full_press_short_of_end(state: &mut PadState) {
+    let stretch = |value: f32| (value / FULL_PRESS).min(1.0);
+    state.left_trigger = stretch(state.left_trigger);
+    state.right_trigger = stretch(state.right_trigger);
 }
 
 /// The Bluetooth address in a pairing feature report (0x09, the address at
@@ -1060,6 +1085,7 @@ pub(super) enum Mode {
     Off,
     Auto,
     Both,
+    Native,
 }
 
 fn parse_dualsense_mode(raw: Option<&str>) -> Mode {
@@ -1076,12 +1102,17 @@ fn parse_dualsense_mode(raw: Option<&str>) -> Mode {
     if val == "1" {
         return Mode::Both;
     }
+    if val.eq_ignore_ascii_case("native") {
+        return Mode::Native;
+    }
     Mode::Auto
 }
 
 /// `LARP_DUALSENSE`, named before the DualShock 4 was read and kept for
-/// both: 0 reads no PlayStation pad, 1 reads them beside XInput's pads, and
-/// anything else only while XInput lists none.
+/// both: 0 disables HID, 1 combines it with host pads, native prefers
+/// reporting HID pads exclusively. Auto allows HID beside idle host pads
+/// and defers to nearby host button and trigger changes. SDL PlayStation pads
+/// always prevent a second reading over HID.
 #[cfg(windows)]
 pub(super) fn mode() -> Mode {
     static MODE: std::sync::LazyLock<Mode> = std::sync::LazyLock::new(|| {
@@ -1199,11 +1230,12 @@ mod host {
     };
     use windows_sys::Win32::System::Threading::CreateEventW;
 
+    use super::super::Motors;
     use super::{
         CONNECTED_NOW, DONGLE, PadState, RELEASING, SONY, Sony, Triggers, apply_split_click,
-        clear_effects, dongle_empty, effect_off, enabled, lightbar, mac, parse, raw_clicks,
-        release_report, resolve_trigger_transition, rumble_report_with_lightbar, serial_mac,
-        sync_active_hooks, triggers,
+        clear_effects, dongle_empty, effect_off, enabled, full_press_short_of_end, lightbar, mac,
+        parse, raw_clicks, release_report, resolve_trigger_transition, rumble_report_with_lightbar,
+        serial_mac, sync_active_hooks, triggers,
     };
 
     /// How often to look for newly connected pads.
@@ -1233,9 +1265,9 @@ mod host {
         /// Active virtual D-pad button pulse emitted by a touchpad swipe, merged
         /// on poll until its expiration so it never sticks if HID reports pause.
         touch_pulse: Option<(u32, Instant)>,
-        /// The motor speeds (low, high) the title asked for last; the
-        /// reader sends them when they change.
-        rumble: (u16, u16),
+        /// The motor speeds the title asked for last; the reader sends them
+        /// when they change.
+        rumble: Motors,
         /// Set by the reader once it leaves the read loop to send its final
         /// exit release report, so a retry cancel cannot abort that write.
         releasing: bool,
@@ -1292,9 +1324,9 @@ mod host {
     /// Asks pad `id` (a connection id from [`pads_into`]) to run its motors at
     /// these speeds; its reader sends them with the next report. A pad that
     /// went away is ignored.
-    pub(in super::super) fn rumble(id: u64, low: u16, high: u16) {
+    pub(in super::super) fn rumble(id: u64, request: Motors) {
         if let Some(pad) = lock().iter_mut().find(|pad| pad.id == id) {
-            pad.rumble = (low, high);
+            pad.rumble = request;
         }
     }
 
@@ -1316,7 +1348,7 @@ mod host {
         }
         let cancel_waiting = |pads: &mut Vec<Pad>| {
             for pad in pads.iter_mut() {
-                pad.rumble = (0, 0);
+                pad.rumble = Motors::default();
                 if !pad.releasing {
                     // SAFETY: `pad.handle` stays open until `read` removes it from `PADS`.
                     unsafe { CancelIoEx(pad.handle as HANDLE, std::ptr::null()) };
@@ -1370,7 +1402,7 @@ mod host {
             mac: None,
             state: None,
             touch_pulse: None,
-            rumble: (0x8000, 0x4000),
+            rumble: super::super::Feedback::current().motors(0x8000, 0x4000),
             releasing,
         });
         CONNECTED_NOW.store(true, Ordering::Release);
@@ -1391,7 +1423,7 @@ mod host {
             mac: None,
             state,
             touch_pulse,
-            rumble: (0, 0),
+            rumble: Motors::default(),
             releasing: false,
         };
         let t0 = Instant::now();
@@ -1629,7 +1661,7 @@ mod host {
                             mac,
                             state: None,
                             touch_pulse: None,
-                            rumble: (0, 0),
+                            rumble: Motors::default(),
                             releasing: false,
                         });
                         id
@@ -1719,7 +1751,8 @@ mod host {
         };
         // The speeds and effects the pad was sent last (a new connection's
         // motors are still) and the ones the title wants.
-        let (mut sent, mut wanted) = ((0, 0), (0, 0));
+        let mut sent = (0, 0);
+        let mut request = Motors::default();
         // A pad keeps the last trigger effect it was sent (a run that ended,
         // or crashed, with one set leaves it stiff); as if one were set, so
         // the first report releases both triggers.
@@ -1739,6 +1772,7 @@ mod host {
             if event.is_null() {
                 break 'pad "no event";
             }
+            let wanted = request.speeds();
             let wanted_triggers = triggers();
             let lightbar = lightbar();
             let need_lightbar = lightbar.is_some() && lightbar != sent_lightbar;
@@ -1844,6 +1878,7 @@ mod host {
                 Some(None)
             } else {
                 parse(kind, report, bluetooth).map(|mut state| {
+                    full_press_short_of_end(&mut state);
                     if touchpad_mode != super::super::touchpad::TouchpadMode::Off {
                         let packets =
                             super::super::touchpad::parse_report(kind, report, bluetooth);
@@ -1880,7 +1915,7 @@ mod host {
             if let Some(state) = state
                 && let Some(asked) = set(state, pulse_update)
             {
-                wanted = asked;
+                request = asked;
             }
         };
         if RELEASING.load(Ordering::Acquire) {
@@ -2514,6 +2549,7 @@ mod tests {
         assert_eq!(parse_dualsense_mode(Some("0 ")), Mode::Off);
         assert_eq!(parse_dualsense_mode(Some(" off ")), Mode::Off);
         assert_eq!(parse_dualsense_mode(Some("1 ")), Mode::Both);
+        assert_eq!(parse_dualsense_mode(Some("native")), Mode::Native);
 
         assert!(parse_flag(Some("1")));
         assert!(parse_flag(Some("1 ")));
@@ -2799,8 +2835,29 @@ mod tests {
         super::super::shutdown();
         assert!(!stop_rumble());
         // Late `set_levels` during shutdown must not repopulate trigger state.
-        set_levels(1.0, 1.0);
+        set_levels(super::super::Feedback::current(), 1.0, 1.0);
         assert_eq!(triggers(), Triggers::default());
+    }
+
+    #[test]
+    fn a_trigger_reads_full_a_little_before_its_end() {
+        let read = |left: u8, right: u8| {
+            let mut state = PadState {
+                left_trigger: f32::from(left) / 255.0,
+                right_trigger: f32::from(right) / 255.0,
+                ..PadState::default()
+            };
+            full_press_short_of_end(&mut state);
+            (state.left_trigger, state.right_trigger)
+        };
+        assert_eq!(read(243, 255), (1.0, 1.0));
+        assert_eq!(read(249, 243), (1.0, 1.0));
+        let (short, rest) = read(242, 0);
+        assert!(
+            short < 1.0 && (short - 242.0 / 255.0 / 0.95).abs() < 1e-6,
+            "{short}"
+        );
+        assert_eq!(rest, 0.0);
     }
 
     /// With a pad connected: rumbles each PlayStation pad for a second, then
@@ -2817,11 +2874,11 @@ mod tests {
         let ids: Vec<u64> = pads().iter().map(|&(id, _)| id).collect();
         eprintln!("PlayStation pads: {ids:?}");
         for &id in &ids {
-            rumble(id, 0xFFFF, 0x8000);
+            rumble(id, super::super::Feedback::current().motors(0xFFFF, 0x8000));
         }
         std::thread::sleep(Duration::from_secs(1));
         for &id in &ids {
-            rumble(id, 0, 0);
+            rumble(id, super::super::Motors::default());
         }
         let seconds = std::env::var("LARP_PAD_SECONDS")
             .ok()

@@ -90,6 +90,11 @@ export interface LaunchOptions {
   dstorageCacheGb: number | null
   useMfgUnlocker: boolean
   mfgUnlocker: string
+  pipelineWaitMode: string
+  presentSyncMode: string
+  rtDispatchGuard: boolean
+  compilerGuard: boolean
+  residencyPriority: boolean
 }
 
 export interface Theme {
