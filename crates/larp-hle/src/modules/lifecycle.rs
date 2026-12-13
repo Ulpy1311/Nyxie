@@ -168,9 +168,8 @@ extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    // A user close (close button, Alt+F4, window or taskbar menu); a
-    // console title never sees one, nor a WM_CLOSE from it.
-    if message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_CLOSE as usize {
+    // Handle user close, Task Manager end task (WM_CLOSE), or taskbar close before it reaches the title.
+    if larp_gpu::closes_game_window(hwnd, message, wparam) {
         end_title("window closed", Box::new(|| {}));
         return 0;
     }
@@ -202,6 +201,11 @@ extern "system" fn window_proc(
         let title = std::mem::transmute::<*mut c_void, wm::WNDPROC>(title);
         wm::CallWindowProcW(title, hwnd, message, wparam, lparam)
     }
+}
+
+/// End the run cleanly when the presentation window is destroyed externally (#96/#267).
+pub(crate) fn window_gone() {
+    end_title("window gone", Box::new(|| {}));
 }
 
 /// Suspends the title as the console does when it ends it, runs `then`

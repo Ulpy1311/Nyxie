@@ -13,7 +13,7 @@ use larp_gpu::overlay::{self, Band, Panel, Row, Span, Tone};
 use crate::modules::gameinput::mnk;
 use crate::vehicle::AutoCenterMode;
 
-use super::{Pick, QUEUED, State, file, save, state};
+use super::{Pick, QUEUED, State, file, save_choice, state};
 
 /// The menu's actions, as bits of what is held.
 pub const UP: u32 = 1;
@@ -596,14 +596,15 @@ fn change(s: &mut State, o: usize, to: Pick) {
         return;
     }
     let (was, def) = (opt.text(opt.wanted), opt.def);
-    opt.wanted = to;
     let text = to.map_or("default", |i| def.choices[i].text);
-    s.file.set(def.key, text, def.page);
-    let saved = match save(&s.path, &s.file.text()) {
-        Ok(()) => format!("written to {}", s.path.display()),
-        Err(e) => format!("not written to {} ({e})", s.path.display()),
-    };
+    if let Err(e) = save_choice(&s.path, &mut s.file, def, text) {
+        s.menu.note = Some("Could not save settings.ini. Check file access and try again.".into());
+        tracing::warn!(path = %s.path.display(), %e, "settings: menu choice not saved");
+        return;
+    }
     let opt = &mut s.opts[o];
+    opt.wanted = to;
+    let saved = format!("written to {}", s.path.display());
     let when = match opt.when(s.live) {
         w @ (When::Now | When::Reset) if !def.target.in_block() => {
             opt.running = to;
@@ -953,17 +954,19 @@ fn show(s: &State) {
         rows.push(row(Band::Plain, vec![span(1, line, effect_tone)]));
     }
     let line = s.menu.note.clone().unwrap_or(state_line);
-    rows.push(row(Band::Plain, vec![span(1, line, Tone::Later)]));
-    if s.manager.is_none() && selected.is_some_and(|o| o.def.target.in_block()) {
-        let last = rows.len() - 1;
-        rows[last] = row(
+    if s.menu.note.is_none() && s.manager.is_none() && selected.is_some_and(|o| o.def.target.in_block()) {
+        rows.push(row(
             Band::Plain,
             vec![span(
                 1,
                 "No hooks for this build: the title's settings are not changed.",
                 Tone::Fixed,
             )],
-        );
+        ));
+    } else {
+        for status_line in wrap(&line, (COLUMNS - 2) as usize).into_iter().take(2) {
+            rows.push(row(Band::Plain, vec![span(1, status_line, Tone::Later)]));
+        }
     }
     rows.push(rule());
     let hints = if s.menu.edit.is_some() {

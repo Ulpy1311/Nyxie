@@ -10,7 +10,7 @@ use serde::Serialize;
 #[allow(dead_code)]
 #[path = "../../../crates/larp-game/src/settings.rs"]
 mod title;
-pub use title::{Page, SETTINGS};
+pub use title::{Page, SETTINGS, output_choice, size_of};
 
 pub type Values = BTreeMap<String, String>;
 pub const DEFAULT: &str = "default";

@@ -498,8 +498,16 @@ fn hud_k(o: &Options) -> Option<f64> {
     let (rx, ry) = o.res?;
     // 4K proportions (ui_scale), then hud_scale on top: 0.8 = 20% smaller. The UI target
     // can't be wider or taller than 16384 (the largest 2D texture), so very wide screens get a slightly larger UI.
-    let k = (ui_scale(rx, ry) / o.hud_scale.unwrap_or(1.0)).min(16384.0 / rx.max(ry) as f64);
-    ((k - 1.0).abs() > 1e-3).then_some(k)
+    let mut k = (ui_scale(rx, ry) / o.hud_scale.unwrap_or(1.0)).min(16384.0 / rx.max(ry) as f64);
+    if (k - 1.0).abs() <= 1e-3 {
+        if u64::from(rx) * 9 == u64::from(ry) * 16 {
+            return None;
+        }
+        // Keep the UI hook active on non-16:9 4K+ screens (such as 3840x2400 or 5120x2160)
+        // so larp-ultrawide fixes aspect alignment while matching larp_game::settings::ui_plane.
+        k = 1.01;
+    }
+    Some(k)
 }
 
 /// Tiny assembler: bytes at RVA `at`, rel32 to RVAs or to labels resolved by `done`.

@@ -4,20 +4,26 @@ Downloads and verifies the Windows x64 runtimes from their publishers.
 .PARAMETER Destination
 Directory containing nyxie.exe. Defaults to the parent of the scripts directory.
 .PARAMETER Components
-Runtimes to install. Defaults to D3D12, DLSS, Streamline, MFG, FSR, and SDL3.
-Use DLSSRR and DLSSINT8 to install the optional DLSS runtimes.
+Runtimes to install or verify. Defaults to all bundled components:
+D3D12, DLSS, DLSSRR, DLSSINT8, Streamline, MFG, FSR, XeSS, and SDL3.
+.PARAMETER VerifyOnly
+Verifies existing runtime files (SHA-256 and Authenticode signatures) without downloading.
+.PARAMETER Manifest
+Outputs the runtime component manifest (folders, files, SHA-256 digests, and signers) without accessing disk or network.
+.EXAMPLE
+.\scripts\get-runtimes.ps1 -VerifyOnly
 .EXAMPLE
 .\scripts\get-runtimes.ps1 -Components D3D12,DLSS,Streamline,MFG,SDL3
-.EXAMPLE
-.\scripts\get-runtimes.ps1 -Components DLSSRR,DLSSINT8
 .EXAMPLE
 .\scripts\get-runtimes.ps1 -Destination F:\Games\larp-60fps -WhatIf
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [string]$Destination = (Join-Path $PSScriptRoot '..'),
+    [string]$Destination = '',
     [ValidateSet('D3D12', 'DLSS', 'DLSSRR', 'DLSSINT8', 'Streamline', 'MFG', 'FSR', 'XeSS', 'SDL3')]
-    [string[]]$Components = @('D3D12', 'DLSS', 'Streamline', 'MFG', 'FSR', 'XeSS', 'SDL3'),
+    [string[]]$Components = @('D3D12', 'DLSS', 'DLSSRR', 'DLSSINT8', 'Streamline', 'MFG', 'FSR', 'XeSS', 'SDL3'),
+    [switch]$VerifyOnly,
+    [switch]$Manifest,
     [switch]$Help
 )
 
@@ -27,16 +33,26 @@ if ($Help) {
     Get-Help $PSCommandPath -Detailed
     return
 }
+if ([string]::IsNullOrWhiteSpace($Destination)) {
+    $Destination = Join-Path $PSScriptRoot '..'
+}
 
 function New-RuntimeFile {
-    param([string]$Name, [string]$Sha256, [string]$Source = $Name)
+    param(
+        [string]$Name,
+        [string]$Sha256,
+        [string]$Source = $Name,
+        [string]$Uri = '',
+        [string]$Signer = ''
+    )
 
-    @{ Name = $Name; Sha256 = $Sha256; Source = $Source }
+    @{ Name = $Name; Sha256 = $Sha256; Source = $Source; Uri = $Uri; Signer = $Signer }
 }
 
 $dlss = 'https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c31689'
 $fsr = 'https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX'
-$runtimes = @{
+$mfgRepo = 'https://raw.githubusercontent.com/dashdogy/MFG-Unlocker/v1.7.3'
+$runtimes = [ordered]@{
     D3D12 = @{
         Label = 'Microsoft Direct3D 12 Agility SDK 1.621.0'
         Folder = 'D3D12'
@@ -77,10 +93,10 @@ $runtimes = @{
             (New-RuntimeFile 'dlssg_sm86.dll' '898190fe1521027cd6b3a2a881a2558a993be7dbf9c94ec90c6128e36f634a56' 'version.dll')
             (New-RuntimeFile 'dlssg_sm86/backend/sm86_backend.dll' '2e73ff16db16cf75bd9aecfdbe918520c112db4595572602bab0be311e472fdb')
             (New-RuntimeFile 'dlssg_sm86/kernels/fg_kernels.dll' '1b98a185873edefbfac0fbc2874b1da85289b84c963d340f87c7cc5e7eaff7b3')
-            (New-RuntimeFile 'dlssg_sm86/runtime/nvngx_dlssg.dll' 'cadee1aa6db3907babdc3285da2aebc4553d92b89c38ba3eae8abd8bba1bea72')
-            (New-RuntimeFile 'dlssg_sm86/sr/nvngx_dlss.dll' '858ccff96360c3098db9264cd6f13d04a027e09b6ce7ad5bbc297570e824b4f2')
+            (New-RuntimeFile 'dlssg_sm86/runtime/nvngx_dlssg.dll' 'cadee1aa6db3907babdc3285da2aebc4553d92b89c38ba3eae8abd8bba1bea72' 'dlssg_sm86/runtime/nvngx_dlssg.dll' '' 'NVIDIA Corporation')
+            (New-RuntimeFile 'dlssg_sm86/sr/nvngx_dlss.dll' '858ccff96360c3098db9264cd6f13d04a027e09b6ce7ad5bbc297570e824b4f2' 'dlssg_sm86/sr/nvngx_dlss.dll' '' 'NVIDIA Corporation')
             (New-RuntimeFile 'dlssg_sm86/sr/sr_kernels.dll' 'da77fb2ee39137145545511b68a179c85942b32615ddc615dcc4807a9c48801c')
-            (New-RuntimeFile 'dlssg_sm86/rr/nvngx_dlssd.dll' '8be37e0da7a04852a84e45315f7d231ca59a3c3c71f6b4ea9680e883966b3cbf')
+            (New-RuntimeFile 'dlssg_sm86/rr/nvngx_dlssd.dll' '8be37e0da7a04852a84e45315f7d231ca59a3c3c71f6b4ea9680e883966b3cbf' 'dlssg_sm86/rr/nvngx_dlssd.dll' '' 'NVIDIA Corporation')
             (New-RuntimeFile 'dlssg_sm86/rr/rr_kernels.dll' '66450c1e516c8341323adb95eb4b872b8165ee6bec0edc0c7919368c94d4cc7a')
             (New-RuntimeFile 'THIRD_PARTY_NOTICES.txt' '4963071aad4988b4b2323a35eb36ae0fbb23faba3d50be03cf0d85313f5206b9')
         )
@@ -111,6 +127,8 @@ $runtimes = @{
         ArchiveSha256 = '004A22747FD00AA0EA906B5D9A6F2F7EF35578631B7F3849DA73CBA811CD1222'
         Files = @(
             (New-RuntimeFile 'MFGUnlocker.dll' 'AE31D1D40AD47C017E7A61C94B40EE828475EBC544BF4A84711C70B7FA46DB7C')
+            (New-RuntimeFile 'LICENSE.txt' '433DA96087FD9B91AFD44C6350CA92DA53167C9636A0A71E428F71036D8C372F' 'LICENSE' "$mfgRepo/LICENSE")
+            (New-RuntimeFile 'NOTICE.md' '5E62FD8B80E448996C61DB08E8CFAA623B2152C39172056FEDE57556ECB6EC8F' 'NOTICE.md' "$mfgRepo/NOTICE.md")
         )
     }
     FSR = @{
@@ -150,15 +168,40 @@ $runtimes = @{
     }
 }
 
+if ($Manifest) {
+    foreach ($component in ($Components | Select-Object -Unique)) {
+        $runtime = $runtimes[$component]
+        [pscustomobject]@{
+            Id = $component
+            Label = $runtime.Label
+            Folder = $runtime.Folder
+            Signer = $runtime.Signer
+            Files = @($runtime.Files | ForEach-Object {
+                [pscustomobject]@{
+                    Name = $_.Name
+                    Sha256 = $_.Sha256
+                    Source = $_.Source
+                    Uri = $_.Uri
+                    Signer = if ($_.Signer) { $_.Signer } else { $runtime.Signer }
+                }
+            })
+        }
+    }
+    return
+}
+
 function Get-VerificationError {
     param([string]$Path, [string]$Sha256, [string]$Signer)
 
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return 'file is missing' }
+    if (([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint)) {
+        return 'file is a reparse point'
+    }
     $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash
     if ($actual -ne $Sha256) { return "SHA-256 is $actual, expected $Sha256" }
     if ($Signer -and [IO.Path]::GetExtension($Path) -eq '.dll') {
         $signature = Get-AuthenticodeSignature -LiteralPath $Path
-        if ($signature.Status -ne 'Valid' -or
+        if ($signature.Status -ne 'Valid' -or -not $signature.SignerCertificate -or
             $signature.SignerCertificate.Subject -notmatch ('^CN=' + [regex]::Escape($Signer) + '(,|$)')) {
             return "expected a valid Authenticode signature from $Signer (status: $($signature.Status))"
         }
@@ -177,6 +220,27 @@ function Save-UpstreamFile {
 }
 
 $Destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
+if ($VerifyOnly) {
+    $failures = New-Object System.Collections.Generic.List[string]
+    foreach ($component in ($Components | Select-Object -Unique)) {
+        $runtime = $runtimes[$component]
+        $folder = if ($runtime.Folder) { Join-Path $Destination $runtime.Folder } else { $Destination }
+        foreach ($file in $runtime.Files) {
+            $effectiveSigner = if ($file.Signer) { $file.Signer } else { $runtime.Signer }
+            $problem = Get-VerificationError (Join-Path $folder $file.Name) $file.Sha256 $effectiveSigner
+            if ($problem) {
+                $rel = if ($runtime.Folder) { Join-Path $runtime.Folder $file.Name } else { $file.Name }
+                $failures.Add("$component ($rel): $problem")
+            }
+        }
+    }
+    if ($failures.Count -gt 0) {
+        throw "Runtime verification failed in '$Destination':`n$($failures -join "`n")"
+    }
+    Write-Host "All $($Components.Count) runtime component(s) verified in '$Destination'."
+    return
+}
+
 # PATH can hold more than one curl.exe (Windows' own and Git's): take the first.
 $curl = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 $previousTls = [Net.ServicePointManager]::SecurityProtocol
@@ -187,7 +251,8 @@ try {
         $runtime = $runtimes[$component]
         $folder = if ($runtime.Folder) { Join-Path $Destination $runtime.Folder } else { $Destination }
         $missing = @($runtime.Files | Where-Object {
-            Get-VerificationError (Join-Path $folder $_.Name) $_.Sha256 $runtime.Signer
+            $effectiveSigner = if ($_.Signer) { $_.Signer } else { $runtime.Signer }
+            Get-VerificationError (Join-Path $folder $_.Name) $_.Sha256 $effectiveSigner
         })
         if ($missing.Count -eq 0) {
             Write-Host "$($runtime.Label) is already verified in '$folder'."
@@ -201,7 +266,8 @@ try {
         try {
             New-Item -ItemType Directory -Path $stage | Out-Null
             Write-Host "Downloading $($runtime.Label)..."
-            if ($runtime.Archive) {
+            $needsArchive = $runtime.Archive -and (@($missing | Where-Object { -not $_.Uri }).Count -gt 0)
+            if ($needsArchive) {
                 $archive = Join-Path $stage 'archive.part'
                 Save-UpstreamFile $runtime.Archive $archive
                 $problem = Get-VerificationError $archive $runtime.ArchiveSha256
@@ -212,14 +278,17 @@ try {
             foreach ($file in $missing) {
                 $stagedFile = Join-Path $stage $file.Name
                 [IO.Directory]::CreateDirectory((Split-Path -Parent $stagedFile)) | Out-Null
-                if ($zip) {
+                if ($file.Uri) {
+                    Save-UpstreamFile $file.Uri $stagedFile
+                } elseif ($zip) {
                     $entry = $zip.GetEntry($file.Source)
                     if (-not $entry) { throw "The archive does not contain '$($file.Source)'." }
                     [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $stagedFile)
                 } else {
                     Save-UpstreamFile "$($runtime.Base)/$($file.Source)" $stagedFile
                 }
-                $problem = Get-VerificationError $stagedFile $file.Sha256 $runtime.Signer
+                $effectiveSigner = if ($file.Signer) { $file.Signer } else { $runtime.Signer }
+                $problem = Get-VerificationError $stagedFile $file.Sha256 $effectiveSigner
                 if ($problem) { throw "$($file.Name) failed verification: $problem." }
             }
 

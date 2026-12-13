@@ -1,12 +1,69 @@
 # Changelog
 
-> Maintainer note: Nyxie entries (5.x, newest first) sit on top; upstream Vodka history
-> below them is preserved verbatim. Version sync is enforced by `scripts/build-release.ps1`:
-> root workspace `Cargo.toml`, `launcher/src-tauri/Cargo.toml`, `tauri.conf.json`,
-> `launcher/package.json`, both `Cargo.lock` files and the first `##` heading here must
-> all agree. Nyxie-line deliberate deviations from upstream are documented in each entry —
-> read them before re-merging a newer upstream snapshot (baseline `096ef46` = v0.6.1,
-> branch `upstream-063` = v0.6.3).
+> Maintainer note: Nyxie release entries (`1.1.0`, `1.0.0`, and earlier `5.x`/`6.x`
+> dev snapshots, newest first) sit on top; upstream history below them is preserved
+> verbatim. Version sync is enforced by `scripts/build-release.ps1`: root workspace
+> `Cargo.toml`, `launcher/src-tauri/Cargo.toml`, `tauri.conf.json`, `launcher/package.json`,
+> both `Cargo.lock` files, and the first `##` heading here must all agree. Keep shader-cache
+> compatibility intact before syncing any newer upstream runtime snapshot.
+
+## 1.1.0 - Launcher React remake, action-first controls, vendor latency & blur/resolution overhaul
+
+Complete UI, input, hardware detection, and rendering polish release on top of the v1.0.0 Nyxie engine:
+- **React 19 Launcher & Hardware Advisory:** Left-aligned obsidian & emerald shell wired directly to native Tauri IPC (`28` backend commands), native window controls, offline bundled `Archivo` / `Cascadia Mono` typography, physical/logical core + P/E topology + L1/L2/L3 cache detection (`GetLogicalProcessorInformationEx`), TechPowerUp-calibrated GPU architecture/tiering & opt-in hardware recommendations (zero forced presets), unified 8K multi-aspect resolution selector with dynamic `Native` monitor resolution default, permanently expanded `Advanced` sections, synchronized F9 start mode (`Hidden` / `Simple Strip` / `Full Card`), and full Indonesian (`id`) localization.
+- **Native Action-First PC Controls & Keybinds:** Fixed Xbox Default vs Classic layout collisions so `Shift` (Sprint), `Space` (Jump), `Ctrl` (Crouch), and `R` (Reload) map to native RAGE `CControl` slots (`INPUT_SPRINT`/`INPUT_JUMP`/`INPUT_DUCK`/`INPUT_RELOAD`), organized all gameplay contexts with paired Xbox/PlayStation badges, added automatic prompt-mode locking when `Xbox` or `PlayStation` prompts are active, and fixed omitted `Sensitivity` fallback (`0.135`).
+- **Multi-Vendor Latency & Clarity Pipeline (`larp-gpu`):** Added zero-dependency DX12 **AMD Anti-Lag 2** (`amdxc64.dll`) and standalone **Intel XeLL** (`libxell.dll`) latency pacing alongside NVIDIA Reflex, enabled Intel XeSS post-upscale sharpening (`RCAS`/`CAS`/`DA-RCAS`), fixed Series S Native AA/DLAA up to `2560x1600`, seeded early mip bias across DLSS/FSR/XeSS (`auto` sharp default), and upgraded the Mode 2 (`Full`) F9 overlay with CPU core/cache telemetry, real `P95` frame time, `Jitter` stddev, live `DRAWS/f`, and AMD ADL2 sensors.
+
+## 1.0.0 - Nyxie public architecture, horizontal F9 hardware HUD, 9-tab settings studio & full hardware gating
+
+Clean public v1.0.0 milestone built on `Vodka v0.7.0` selective stability/rendering ports while preserving 100% DXIL shader cache compatibility (`crates/larp-shader` and `crates/larp-gpu/src/shader_cache.rs` untouched):
+
+- **Horizontal `F9` Hardware Telemetry HUD (`larp-gpu::sys_telemetry`, `overlay/perf.rs`, `larp-hle::gameinput`):**
+  - **1st `F9` (`Simple`):** compact horizontal strip (`86` cols, `3` rows) showing FPS (`shown (render)`), frame ms, `1% low`, active Frame Gen multiplier/backend, Latency/Reflex, `Render -> Display`, Upscaler, RT/RR/HDR, and VRAM.
+  - **2nd `F9` (`Full`):** expanded 3-column horizontal layout with full-width frame-time bar graph, NVML GPU temp / board power W / core & memory clocks / utilization / fan speed (`nvml.dll`), Win32 CPU clock MHz (`CallNtPowerInformation`), system RAM (`GlobalMemoryStatusEx`), full DXGI VRAM pool breakdown, and active runtime stack sources (Upscaler, FG/MFG, Latency, Sharpen/AF/MipBias, DXR tier, Console/Mods/Audio).
+  - Configurable scale (`50%..200%`), `6` anchor positions (`top-left`, `top-center`, `top-right`, `bottom-left`, `bottom-center`, `bottom-right`), `LARP_PERF_SECTIONS` toggles, `LARP_PERF_OVERLAY` start mode, and custom `LARP_PERF_KEY` / `LARP_PERF_ADV_KEY` hotkeys.
+- **WASAPI Audio, Game Languages, Mod Management & IPC Completeness (`larp-hle::audio`, `apps/larp`, `launcher/src-tauri`):**
+  - Wired `LARP_MASTER_VOLUME` and `LARP_AUDIO_MUTE` via `ISimpleAudioVolume` alongside `LARP_OPUS=pure`, `LARP_AUDIO_ASYNC`, `LARP_AUDIO_BUFFER_MS`, `LARP_AUDIO_PRIORITY`, `LARP_XMA_HOLD_MS`, and `LARP_HAPTICS_GAIN_DB`.
+  - Expanded `SUPPORTED_GAME_LANGUAGES` to all 39 `MicrosoftGame.Config` locales (`auto` + 39 locale tags).
+  - Added backend `list_mods`, `toggle_mod` (`.asi`/`.dll` `<->` `.disabled`), `open_mods_folder`, `open_ultrawide_ini`, and `Hardware` vendor/device IDs, RTX generation, NVIDIA driver, CPU model, and RAM reporting.
+- **Nyxie Launcher 1.0.0 Lyra Mist · Emerald Architecture (`launcher/src`, `launcher/src-tauri`):**
+  - Redesigned the launcher around a sharp 0px Lyra · Mist · Emerald desktop architecture (`mist` default preset, Palette Studio customization, native 1:1 fullscreen DPI scaling with zero inflation, top desktop command bar + frameless window controls + INI export).
+  - Separated top-level navigation cleanly: `Library` displays the GTA VI Hero Banner (`xbs_splash.png` read-only loader or bundled hero fallback + real-time WebGL GLSL atmospheric shader in `Mist Flow`, `Optic Topo`, `Compute Grid`, or `Off` modes) and subtabs (`Overview`, `Game settings`, `PC Setup`, `Runtimes`, `Logs`); `Warm-up`, `Mods`, and `Settings` open standalone views with zero Library chrome bleed.
+  - Added DXGI + Win32 display probing (`hardware.rs`: GPU, VRAM, RTX gen, CPU, RAM, and primary monitor width/height/Hz) powering automatic `Quality`, `Balanced`, `Performance`, and auto-switching `Custom` hardware profiles, inline `x` console baseline badges, expanded inline engine lighting/shadow/water/LOD segmented controls, read-only shader cache telemetry (`cache_telemetry`), live 5-stage `Warm-up` Execution Pre-Plan + D3D12 PSO matrix visualizer, and freshly linked Emerald Mist multi-resolution PE icon assets.
+
+## 6.0.0 (Pre-release snapshot) - Vodka v0.7.0 selective sync, live DLSS/FG/MipBias fix, 6x MFG, RT logic cascade & offline runtimes
+
+Major release over 5.0.4 keeping 100% DXIL shader cache compatibility (`crates/larp-shader` and `crates/larp-gpu/src/shader_cache.rs` untouched) and selectively syncing verified fixes from `skuza-oss/vodka` `v0.7.0` (`ad61e45`):
+
+- **DLSS / Frame Generation / Mip Bias runtime activation fix (`larp-gpu::dlss`):**
+  - Fixed `dlss::prepare()` checking `host_nvidia()` before `crate::host::host()` initialized `HOST_NVIDIA`, which previously caused DLSS, Ray Reconstruction, DLSS FG, and `LARP_MIP_BIAS` to silently skip (`"DLSS requires an NVIDIA adapter"`) and fall back to console TAAU (`20 (20) fps` / blurry 1080p-2K output / raw RT noise).
+- **Vodka v0.7.0 selective graphics & stability ports (`shaders/replace`, `larp-gpu`):**
+  - Synced 13 updated HLSL replacement shaders from `v0.7.0` (`trace_shadow_rays.hlsli` + 12 shader files).
+  - Added DXGI discrete adapter preference & WARP rejection (`host::select_device`), AMD unbuilt RT drop/guard (`rt::drop_unbuilt`, `draw::walks_unbuilt`), adaptive `texheap::select_block_size()` (`32/64/128 MiB` tiers by VRAM budget), `ffx::device_removed()`, `fsrfg` context/frame dimension guards, `reflex::load()` NVIDIA guard, and `rr::ready()` `rt::is_off()` gate.
+- **Multi-Frame Generation up to 6x, Hardware RT switch & defaults (`larp-gpu`, `larp-game`, `launcher/src-tauri`):**
+  - Raised `streamline` and `dlssfg::MOST_GENERATED` ceiling to `5` generated frames (`6x` via `MFGUnlocker.dll v1.7.3`) while keeping `FSR FG` at `2x` and `XeSS FG` capped at `2x` (non-Intel) / `4x` (Intel Arc).
+  - Wired `config.launch.rt` (`hardware` / `off` -> `LARP_RT`) and `gpu_crash_diagnostics` (`LARP_D3D12_DRED`), defaulted `anisotropy` to `"16"`, and persisted `rt` across settings cleanly.
+- **Launcher UI logic, presets & offline-complete packaging (`launcher/src`, `Release/nyxie-win64.zip`):**
+  - Exposed `Hardware Ray Tracing` (`Graphics`), `GPU Crash Diagnostics (DRED)` (`Advanced`), `5x`/`6x` frame generation selectors, and GPU/upscaler/RT dependency dimming (disabling RT-only settings when `rt = off`, NVIDIA-only options on AMD/Intel, and MFG-Unlocker on FSR/XeSS).
+  - Upgraded **Apply RTX / XeSS / FSR Best Preset** (`applyBestPreset`) to tune console profile, `texture_detail`, `DLSS Quality + Preset K + RR + DA-RCAS + Mip Bias Auto-Soft + 16x AF` by VRAM and GPU vendor, added Engine Graphics shortcut and offline runtime status notes (updating runtime package total readout `9/9`).
+
+## 5.0.4 - Stability, VRAM pressure streaming, DLSS/RR clarity, and Vodka v0.7.0 selective ports
+
+Hotfix over 5.0.3 preserving 100% DXIL shader cache compatibility (`crates/larp-shader` and `crates/larp-gpu/src/shader_cache.rs` untouched), selectively porting verified stability and visual fixes while rejecting upstream v0.7.0 stuttering/input regressions (`#1220`, `#1222`, `#1223`, `#1224`):
+
+- **VRAM pressure & texture sharpness (`larp-gpu::cardmem`, `dlss`, `sampler`, `mip_bias`):**
+  - Added fresh DXGI budget queries (`fresh_figures`) and configurable `LARP_STREAM_PRESSURE_MARGIN_PCT` (`#1236`, default `5%`, capped `0..=50%`) in `card_pressure_cap` so streaming drops mip levels early before D3D12 overcommit hitches/crashes instead of popping all mips at once on 8-12 GB cards.
+  - Unified mip bias resolution in `mip_bias.rs` as the single source of truth (removed the duplicate `sampler.rs` helper where empty env fell back to Auto vs Off), added earlier `dlss_mip_scale()` updates when pools are ready or reset, and forwarded explicit `LARP_MIP_BIAS=off` from the launcher.
+  - Kept standby Super Resolution evaluation ready (`standby_request` / `FeatureSlot::install_standby`) when late Ray Reconstruction setup fails or falls back, synced per-mode Ultra Quality preset forwarding (`LARP_DLSS_PRESET_ULTRA_QUALITY`), and added an NVIDIA-only **Performance · Preset M (DLSS 4.5)** picture preset card alongside existing K presets.
+- **Ray Reconstruction, Ray Tracing & D3D12 stability (`larp-gpu::rr`, `rt`, `bvh`, `indirect`, `shadow`, `drivercache`, `heapfeed`, `streamline`, `dlssfg`):**
+  - Ported stale RR guide cleanup (`reset_guides`), G-buffer slot SmallVec packing, and zero-dim guard in `rr::gbuffer`.
+  - Ported lazy post-build RT AS compaction buffer (`compaction_buffer` `OnceCell`, `#669`), BVH packed-index scanning past 4096 records (`packed_indices_len`), O(N) shadow/range filtering (`outside_ranges`), `SPLIT = 4` indirect draw batch clamping (`clamp_source`), `QueryVirtualMemoryInformation` driver cache trimming (`allocation_info`), and deadlock-safe upload heap waiters (`WriterWaiters`).
+  - Added clear human-readable diagnostics for `slIsFeatureSupported` codes (`format_dlssg_unsupported` in `streamline.rs`, e.g. code `4` HAGS off) and smoothed F9/telemetry frame pacing readout over the recent 8 presents in `dlssfg.rs`.
+- **Window lifecycle, DirectStorage, UI layout & opt-in Series X crash guard (`larp-hle`, `larp-game`, `larp-loader`, `launcher`):**
+  - Ported clean window close / HWND-loss shutdown (`closes_game_window`, `finish_window_loss`, `on_window_gone`), DirectStorage bounds checks before `u32::MAX` read allocation (`read_file_bytes`, `#1229`), `reflection_quality` startup-only guard (`#931`), 3440x1440 ultrawide + non-16:9 `ui_plane` layout fix (`#940`), concurrent F10 `settings.ini` conflict/rollback guard, and **F9 Performance Overlay Size (`panel_scale` / `LARP_PANEL_SCALE`)** + wrapped 2-row F10 status line (`overlay.rs`).
+  - Added opt-in `LARP_PARACHUTE_GUARD=1` (`parachute_guard.rs`, `#1164`) for Series X `1.0.2.1` crash mitigation.
+- **Launcher accessibility & Antislop polish (`launcher/src`):**
+  - Raised `--fg-subtle` and `--fg-muted` across all 6 color themes (`ember`, `obsidian`, `paper`, `zinc`, `chalk`, `ink`) in `theme.css` and `palette.ts` to clear WCAG AA 4.5:1 even on hover surfaces, balanced the 4-card Picture Presets grid to 2x2 on desktop, enforced 44px minimum touch targets under `<=820px` in `shell.css`, exposed the new controls with complete English/Indonesian translations (`id.ts`), and removed UI em dashes.
 
 ## 5.0.3 - Clear Picture hotfix: real Mip Bias Auto, 16x AF, headroom texture cache, DA-RCAS, and telemetry
 

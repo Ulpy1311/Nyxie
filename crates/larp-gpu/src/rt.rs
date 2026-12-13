@@ -216,6 +216,10 @@ fn off() -> bool {
     })
 }
 
+pub(crate) fn is_off() -> bool {
+    off()
+}
+
 /// Minimum aligned size for the title's bookkeeping while BVH builds are off.
 const OFF_SIZE: u64 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT as u64;
 static OFF_SLOTS: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
@@ -1411,9 +1415,52 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
         count(hash, P_BOUND_HOST);
         return Some((s.gpu, array));
     }
+    if drop_unbuilt()
+        && let Some(t) = title.filter(|&t| t != 0 && in_structure_memory(t))
+    {
+        count(hash, P_DROPPED);
+        dropped_unbuilt(hash, t, "a top level in the title's structure memory not built yet");
+        return None;
+    }
     list.keep(&ready.empty);
     count(hash, P_BOUND_EMPTY);
     Some((ready.empty_gpu, pool))
+}
+
+fn in_structure_memory(at: u64) -> bool {
+    let b = blocks();
+    b.by_gpu.range(..=at).next_back().is_some_and(|(&gpu, block)| at - gpu < block.width)
+}
+
+/// Radeon can hang while tracing a top level still waiting for its first build.
+fn drop_unbuilt() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| drop_unbuilt_for(
+        crate::host::is_amd(),
+        std::env::var("LARP_DROP_UNBUILT_RT").ok().as_deref(),
+    ))
+}
+
+fn drop_unbuilt_for(amd: bool, asked: Option<&str>) -> bool {
+    match asked.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("1" | "on" | "true") => true,
+        Some("0" | "off" | "false") => false,
+        _ => amd,
+    }
+}
+
+fn dropped_unbuilt(hash: &str, title: u64, why: &str) {
+    static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !said.iter().any(|h| h == hash) {
+        said.push(hash.to_owned());
+        tracing::warn!(
+            hash,
+            title = format_args!("{title:#x}"),
+            why,
+            "host ray tracing: a dispatch over structures nothing has built is dropped (LARP_DROP_UNBUILT_RT=0 runs it)"
+        );
+    }
 }
 
 // ---- the prebuilt structures' buffers ----
@@ -2153,8 +2200,11 @@ pub(crate) fn walks_bound(hash: &str) {
 /// nor replaced, whose walks read title memory where nothing
 /// builds a structure. The first of each program is said once; diagnostics builds count the
 /// dispatches by program for the report.
-pub(crate) fn walks_unbuilt(hash: &str) {
-    {
+pub(crate) fn walks_unbuilt(hash: &str) -> bool {
+    let run = !drop_unbuilt();
+    if !run {
+        dropped_unbuilt(hash, 0, "its walks of the console's structures, which nothing builds");
+    } else {
         static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
         let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
         if !said.iter().any(|h| h == hash) {
@@ -2173,6 +2223,7 @@ pub(crate) fn walks_unbuilt(hash: &str) {
             None => u.push((hash.to_owned(), 1)),
         }
     }
+    run
 }
 
 /// [`walks_unbuilt`]'s dispatches since the last report: program, count.
@@ -2957,18 +3008,44 @@ fn fast_trace_flags(top: bool, flags: u32) -> u32 {
     }
 }
 
-/// Whether a structure stays eligible for `COMPACT` copies after a build or in-place update.
-/// An in-place update's D3D12 call has `ALLOW_COMPACTION` stripped (no post-build query on an
-/// update, avoiding NVIDIA hangs), but the structure keeps the compactability and compacted
-/// size record of the full build it stands on: else the title's later compaction copy is
-/// refused as unflagged and, made as a full-size copy, larger than its range (#66).
+/// Eligible for COMPACT copies after a build or update; in-place updates clear ALLOW_COMPACTION
+/// at D3D12 time to prevent driver hangs while preserving prior compactability (#66).
 fn compactable_after_build(flags: u32, updating: bool, prev_compactable: bool) -> bool {
     flags & ALLOW_COMPACTION != 0 || (updating && prev_compactable)
 }
 
+fn compaction_buffer<T>(
+    post: &std::cell::OnceCell<Option<T>>,
+    flags: u32,
+    allocate: impl FnOnce() -> Option<T>,
+) -> Option<&T> {
+    if flags & ALLOW_COMPACTION == 0 {
+        return None;
+    }
+    post.get_or_init(allocate).as_ref()
+}
+
 #[cfg(test)]
 mod compaction_tests {
-    use super::{ALLOW_COMPACTION, compactable_after_build};
+    use super::{ALLOW_COMPACTION, compactable_after_build, compaction_buffer};
+
+    #[test]
+    fn refits_skip_compaction_storage_and_full_builds_share_it() {
+        let post = std::cell::OnceCell::new();
+        let flags = ALLOW_COMPACTION | 0x20;
+        assert_eq!(compaction_buffer(&post, flags & !ALLOW_COMPACTION, || panic!()), None);
+        assert!(post.get().is_none());
+        assert_eq!(compaction_buffer(&post, flags & !0x20, || Some(42)), Some(&42));
+        assert_eq!(compaction_buffer(&post, 0, || panic!()), None);
+        assert_eq!(compaction_buffer(&post, ALLOW_COMPACTION, || panic!()), Some(&42));
+    }
+
+    #[test]
+    fn compaction_allocation_failure_is_not_retried_per_job() {
+        let post = std::cell::OnceCell::<Option<u32>>::new();
+        assert_eq!(compaction_buffer(&post, ALLOW_COMPACTION, || None), None);
+        assert_eq!(compaction_buffer(&post, ALLOW_COMPACTION, || panic!()), None);
+    }
 
     #[test]
     fn in_place_update_preserves_prior_compactability() {
@@ -3551,12 +3628,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     let mut scratch_len = 0u64;
     // The bottom levels' copies to write (job, range).
     let mut writes: Vec<(usize, Arc<Range>)> = Vec::new();
-    // A qword of the call's post-build buffer for each structure built with ALLOW_COMPACTION
-    // (one taken by a structure skipped below stays unused).
-    let post = {
-        let compactable = jobs.iter().filter(|j| j.flags & ALLOW_COMPACTION != 0).count() as u64;
-        (compactable > 0).then(|| post_build(compactable)).flatten()
-    };
+    let max_slots = jobs.iter().filter(|j| j.flags & ALLOW_COMPACTION != 0).count() as u64;
+    let post = std::cell::OnceCell::new();
     let mut slots = 0u32;
     // The top levels built (dest, buffer, address, span, holds): the heap slots that show them
     // ([`shown_built`]), once the builds are recorded.
@@ -3612,7 +3685,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             let instance_descs = instances.map_or(0, |t| t.0);
             let inputs = host_inputs(job.top, flags, job.count, &job.geometries, instance_descs);
             let info = job.info;
-            let compactable = flags & ALLOW_COMPACTION != 0;
+            let post_for_job = compaction_buffer(&post, flags, || post_build(max_slots));
             // (buffer, address, the structure's range of a slab) it is built into. One the
             // title allocated: at its destination, in its block ([`placed`]), the console's
             // structure the same bytes; an update is in place there. A rehydrate's (a prebuilt
@@ -3724,7 +3797,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 range
             };
             // Its compacted size's qword.
-            let slot = post.as_ref().filter(|_| compactable).map(|p| {
+            let slot = post_for_job.map(|p| {
                 slots += 1;
                 (p.clone(), slots - 1)
             });
@@ -3822,6 +3895,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             }
         }
     }
+    let post = post.into_inner().flatten().filter(|_| slots != 0);
     if descs.is_empty() {
         // A prepared instance array can still be visible to later title work.
         if !instances_prepared.arrays.is_empty() {

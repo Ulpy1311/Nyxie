@@ -244,6 +244,11 @@ pub fn api() -> Option<&'static Api> {
     API.get()
 }
 
+/// Whether the host device is removed. Avoids calling FidelityFX on a removed device.
+pub fn device_removed() -> bool {
+    crate::descriptor::host::device_removed().is_some()
+}
+
 /// A [`BackendDx12`] for the host device; `None` before the device is made.
 pub fn backend() -> Option<BackendDx12> {
     let host = crate::host::host()?;

@@ -3,6 +3,7 @@
 mod bindings;
 mod config;
 mod hardware;
+mod mods;
 mod pcsetup;
 mod process;
 mod runtimes;
@@ -68,6 +69,141 @@ fn bootstrap(state: State<'_, Launcher>) -> Bootstrap {
 #[tauri::command]
 fn hardware_info() -> hardware::Hardware {
     hardware::detect()
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = chunk.get(1).copied().map(u32::from).unwrap_or(0);
+        let b2 = chunk.get(2).copied().map(u32::from).unwrap_or(0);
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 0x3F) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 0x3F) as usize] as char } else { '=' });
+    }
+    out
+}
+
+#[tauri::command]
+async fn read_game_artwork(game_dir: PathBuf) -> Option<String> {
+    async_runtime::spawn_blocking(move || {
+        let splash = game_dir.join("xbs_splash.png");
+        let meta = fs::metadata(&splash).ok()?;
+        if !meta.is_file() || meta.len() < 1024 || meta.len() > 8 * 1024 * 1024 {
+            return None;
+        }
+        let bytes = fs::read(&splash).ok()?;
+        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return None;
+        }
+        Some(format!("data:image/png;base64,{}", base64_encode(&bytes)))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CacheTelemetry {
+    shader_blobs_count: u64,
+    created_shaders_bytes: Option<u64>,
+    created_pipelines_bytes: Option<u64>,
+    drawn_pipelines_count: Option<u64>,
+    dstorage_bytes: Option<u64>,
+    shader_replace_packs: usize,
+}
+
+fn count_files_bounded(root: &Path, depth: u8) -> u64 {
+    let Ok(entries) = fs::read_dir(root) else {
+        return 0;
+    };
+    let mut count = 0u64;
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_file() {
+            count += 1;
+        } else if ft.is_dir() && depth > 0 {
+            count += count_files_bounded(&entry.path(), depth - 1);
+        }
+    }
+    count
+}
+
+#[tauri::command]
+async fn cache_telemetry(cache_dir: PathBuf, larp_exe: PathBuf) -> CacheTelemetry {
+    async_runtime::spawn_blocking(move || {
+        let shaders_dir = cache_dir.join("shaders");
+        let pipelines_dir = cache_dir.join("pipelines");
+        let dstorage_dir = cache_dir.join("dstorage");
+
+        let shader_blobs_count = count_files_bounded(&shaders_dir, 2);
+        let created_shaders_bytes = fs::metadata(pipelines_dir.join("created-shaders.bin"))
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| m.len());
+        let created_pipelines_bytes = fs::metadata(pipelines_dir.join("created-pipelines.bin"))
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| m.len());
+        let drawn_path = pipelines_dir.join("drawn-pipelines.txt");
+        let drawn_pipelines_count = fs::metadata(&drawn_path)
+            .ok()
+            .filter(|m| m.is_file() && m.len() <= 8 * 1024 * 1024)
+            .and_then(|_| fs::read(&drawn_path).ok())
+            .map(|bytes| bytes.split(|&b| b == b'\n').filter(|line| !line.is_empty()).count() as u64);
+        let dstorage_bytes = fs::metadata(dstorage_dir.join("data.bin"))
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| m.len());
+
+        let disk_packs = process::runtime_dir(&larp_exe)
+            .ok()
+            .map(|root| root.join("shader-replace"))
+            .and_then(|dir| fs::read_dir(dir).ok())
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|entry| {
+                        entry
+                            .path()
+                            .extension()
+                            .and_then(|ext| ext.to_str())
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("dxil"))
+                    })
+                    .count()
+            })
+            .filter(|&n| n > 0);
+        let shader_replace_packs = disk_packs.unwrap_or_else(|| {
+            pcsetup::SHIPPED_SHADERS
+                .iter()
+                .filter(|name| name.ends_with(".dxil"))
+                .count()
+        });
+
+        CacheTelemetry {
+            shader_blobs_count,
+            created_shaders_bytes,
+            created_pipelines_bytes,
+            drawn_pipelines_count,
+            dstorage_bytes,
+            shader_replace_packs,
+        }
+    })
+    .await
+    .unwrap_or(CacheTelemetry {
+        shader_blobs_count: 0,
+        created_shaders_bytes: None,
+        created_pipelines_bytes: None,
+        drawn_pipelines_count: None,
+        dstorage_bytes: None,
+        shader_replace_packs: 0,
+    })
 }
 
 #[tauri::command]
@@ -318,6 +454,26 @@ fn open_link(name: String) -> Reply<()> {
 }
 
 #[tauri::command]
+fn list_mods(larp_exe: PathBuf) -> Reply<mods::ModsState> {
+    reply(mods::list(&larp_exe))
+}
+
+#[tauri::command]
+fn toggle_mod(larp_exe: PathBuf, file_name: String, enable: bool) -> Reply<mods::ModsState> {
+    reply(mods::toggle(&larp_exe, &file_name, enable))
+}
+
+#[tauri::command]
+fn open_mods_folder(larp_exe: PathBuf) -> Reply<()> {
+    reply(mods::open_folder(&larp_exe))
+}
+
+#[tauri::command]
+fn open_ultrawide_ini(larp_exe: PathBuf) -> Reply<()> {
+    reply(mods::open_ultrawide(&larp_exe))
+}
+
+#[tauri::command]
 fn open_logs(state: State<'_, Launcher>) -> Reply<()> {
     reply((|| {
         let logs = state.base.join("logs");
@@ -353,6 +509,27 @@ fn main() {
                 .unwrap_or_else(|| PathBuf::from("."));
             let webview_data = base.join("webview");
             fs::create_dir_all(&webview_data)?;
+            #[cfg(windows)]
+            {
+                let stamp_name = format!(
+                    ".icon-emerald-{}",
+                    option_env!("NYXIE_BUILD_ID").unwrap_or("dev")
+                );
+                let stamp_path = webview_data.join(stamp_name);
+                if !stamp_path.is_file() {
+                    let _ = fs::write(&stamp_path, b"1");
+                    // Notify Explorer once per build so a previous launcher icon at the same path clears.
+                    unsafe {
+                        windows::Win32::UI::Shell::SHChangeNotify(
+                            windows::Win32::UI::Shell::SHCNE_ASSOCCHANGED,
+                            windows::Win32::UI::Shell::SHCNF_IDLIST
+                                | windows::Win32::UI::Shell::SHCNF_FLUSHNOWAIT,
+                            None,
+                            None,
+                        );
+                    }
+                }
+            }
             app.manage(Launcher {
                 base,
                 operations: Arc::default(),
@@ -373,6 +550,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             bootstrap,
             hardware_info,
+            read_game_artwork,
+            cache_telemetry,
             check_path,
             save_config,
             load_settings,
@@ -393,7 +572,11 @@ fn main() {
             pc_fix,
             find_saves,
             import_saves,
+            list_mods,
+            toggle_mod,
+            open_mods_folder,
+            open_ultrawide_ini,
         ])
         .run(tauri::generate_context!())
-        .expect("LARP Launcher failed to start");
+        .expect("Nyxie Launcher failed to start");
 }

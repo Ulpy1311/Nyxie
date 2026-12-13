@@ -50,6 +50,7 @@ pub struct LaunchOptions {
     pub vice_city_pack: bool,
     pub dlss_preset: String,
     pub dlss_preset_dlaa: String,
+    pub dlss_preset_ultra_quality: String,
     pub dlss_preset_quality: String,
     pub dlss_preset_balanced: String,
     pub dlss_preset_performance: String,
@@ -60,18 +61,37 @@ pub struct LaunchOptions {
     pub mip_bias: Option<f32>,
     pub anisotropy: String,
     pub image_telemetry: bool,
+    pub stream_pressure_margin_pct: Option<u64>,
     pub subrender_workers: u8,
     pub lazy_pipelines: bool,
+    pub gpu_crash_diagnostics: bool,
+    pub parachute_guard: bool,
     pub perf_overlay: bool,
+    pub perf_key: String,
+    pub perf_adv_key: String,
+    pub perf_position: String,
+    pub perf_start_mode: String,
+    pub perf_sections: String,
     pub hide_pipeline_banner: bool,
     pub auto_minimize: bool,
     pub game_language: String,
     pub ultrawide: bool,
+    pub mods_enabled: bool,
     pub allow_tearing: bool,
     pub vsync: bool,
     pub async_compute: bool,
     pub f16_native: bool,
     pub weather_fix: bool,
+    pub master_volume: u8,
+    pub audio_muted: bool,
+    pub audio_decoder: String,
+    pub audio_async: bool,
+    pub audio_buffer_ms: u16,
+    pub audio_priority: bool,
+    pub xma_hold_ms: u16,
+    pub haptics_gain_db: i8,
+    pub rt_fast_trace: String,
+    pub rt_denoiser: String,
     pub ds_triggers: bool,
     pub ds_trigger_strength: String,
     pub ds_lightbar: String,
@@ -94,28 +114,48 @@ impl Default for LaunchOptions {
             vice_city_pack: false,
             dlss_preset: DEFAULT.into(),
             dlss_preset_dlaa: DEFAULT.into(),
+            dlss_preset_ultra_quality: DEFAULT.into(),
             dlss_preset_quality: DEFAULT.into(),
             dlss_preset_balanced: DEFAULT.into(),
             dlss_preset_performance: DEFAULT.into(),
             rr_preset: DEFAULT.into(),
             dlss_int8: "off".into(),
             rt: "hardware".into(),
-            mip_bias_mode: "auto-soft".into(),
+            mip_bias_mode: "auto".into(),
             mip_bias: None,
-            anisotropy: "off".into(),
+            anisotropy: "16".into(),
             image_telemetry: true,
+            stream_pressure_margin_pct: None,
             subrender_workers: 8,
             lazy_pipelines: false,
+            gpu_crash_diagnostics: false,
+            parachute_guard: false,
             perf_overlay: false,
+            perf_key: "F9".into(),
+            perf_adv_key: "off".into(),
+            perf_position: "top-left".into(),
+            perf_start_mode: "off".into(),
+            perf_sections: "all".into(),
             hide_pipeline_banner: false,
             auto_minimize: true,
             game_language: "auto".into(),
             ultrawide: false,
+            mods_enabled: true,
             allow_tearing: true,
             vsync: false,
             async_compute: true,
             f16_native: true,
             weather_fix: false,
+            master_volume: 100,
+            audio_muted: false,
+            audio_decoder: "auto".into(),
+            audio_async: true,
+            audio_buffer_ms: 60,
+            audio_priority: true,
+            xma_hold_ms: 50,
+            haptics_gain_db: 8,
+            rt_fast_trace: "auto".into(),
+            rt_denoiser: "auto".into(),
             ds_triggers: true,
             ds_trigger_strength: "strong".into(),
             ds_lightbar: "dynamic".into(),
@@ -128,17 +168,20 @@ impl Default for LaunchOptions {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Theme {
     pub preset: String,
     pub colors: settings::Values,
+    #[serde(default)]
+    pub theme_version: u8,
 }
 
 impl Default for Theme {
     fn default() -> Self {
         Self {
-            preset: "ember".into(),
+            preset: "mist".into(),
             colors: Default::default(),
+            theme_version: 1,
         }
     }
 }
@@ -165,8 +208,10 @@ fn default_language() -> String {
 pub const SUPPORTED_LANGUAGES: &[&str] = &["auto", "en", "id"];
 
 pub const SUPPORTED_GAME_LANGUAGES: &[&str] = &[
-    "auto", "en-US", "fr-FR", "de-DE", "it-IT", "es-ES", "es-MX", "pt-BR", "pt-PT", "ru-RU",
-    "pl-PL", "ko-KR", "zh-CN", "zh-TW",
+    "auto", "en-US", "en-GB", "en-AU", "en-CA", "en-NZ", "en-IE", "en-HK", "en-SG", "en-IN",
+    "en-SA", "en-ZA", "en-AE", "en-IL", "en-CZ", "en-HU", "en-SK", "en-GR", "zh-HK", "zh-TW",
+    "zh-SG", "fr-FR", "fr-CA", "fr-BE", "fr-CH", "de-DE", "de-AT", "de-CH", "it-IT", "ko-KR",
+    "pl-PL", "pt-PT", "pt-BR", "ru-RU", "es-MX", "es-ES", "es-US", "es-AR", "es-CL", "es-CO",
 ];
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -259,18 +304,34 @@ impl Config {
                     .and_then(|v| v.get("launch"))
                     .and_then(|l| l.get("mipBiasMode"))
                     .is_some();
+                let had_perf_start_mode = raw
+                    .as_ref()
+                    .and_then(|v| v.get("launch"))
+                    .and_then(|l| l.get("perfStartMode"))
+                    .is_some();
                 let mut config: Self = serde_json::from_slice(&bytes)
                     .with_context(|| format!("Reading {}", path.display()))?;
                 let beside = env::current_exe()
                     .ok()
                     .and_then(|exe| exe.parent().map(Path::to_owned));
                 let mut dirty = migrate_core_exe(&mut config.paths, beside.as_deref());
+                if !had_perf_start_mode && config.launch.perf_overlay {
+                    config.launch.perf_start_mode = "full".into();
+                    dirty = true;
+                }
                 if !had_mip_bias_mode {
                     if config.launch.mip_bias.is_some() {
                         config.launch.mip_bias_mode = "custom".into();
                     } else {
-                        config.launch.mip_bias_mode = "auto-soft".into();
+                        config.launch.mip_bias_mode = "auto".into();
                     }
+                    dirty = true;
+                }
+                if !config.launch.perf_overlay && config.launch.perf_start_mode != "off" {
+                    config.launch.perf_start_mode = "off".into();
+                    dirty = true;
+                } else if config.launch.perf_overlay && config.launch.perf_start_mode == "off" {
+                    config.launch.perf_start_mode = "full".into();
                     dirty = true;
                 }
                 // Portable rebase: a config written by a non-portable run points
@@ -316,7 +377,7 @@ impl Config {
                     config.launch.subrender_workers = clamped;
                     dirty = true;
                 }
-                if config.launch.rt != "hardware" {
+                if !matches!(config.launch.rt.as_str(), "hardware" | "off") {
                     config.launch.rt = "hardware".into();
                     dirty = true;
                 }
@@ -326,6 +387,13 @@ impl Config {
                 }
                 if !SUPPORTED_GAME_LANGUAGES.contains(&config.launch.game_language.as_str()) {
                     config.launch.game_language = "auto".into();
+                    dirty = true;
+                }
+                if config.theme.theme_version < 1 {
+                    if config.theme.preset == "ember" && config.theme.colors.is_empty() {
+                        config.theme.preset = "mist".into();
+                    }
+                    config.theme.theme_version = 1;
                     dirty = true;
                 }
                 if dirty {
@@ -365,6 +433,7 @@ impl Config {
         for (label, preset) in [
             ("DLSS preset", &options.dlss_preset),
             ("DLSS DLAA preset", &options.dlss_preset_dlaa),
+            ("DLSS Ultra Quality preset", &options.dlss_preset_ultra_quality),
             ("DLSS Quality preset", &options.dlss_preset_quality),
             ("DLSS Balanced preset", &options.dlss_preset_balanced),
             ("DLSS Performance preset", &options.dlss_preset_performance),
@@ -416,6 +485,45 @@ impl Config {
             "Choose a ray tracing mode"
         );
         ensure!(
+            matches!(
+                options.perf_position.as_str(),
+                "top-left" | "top-right" | "bottom-left" | "bottom-right" | "top-center" | "bottom-center"
+            ),
+            "Choose a performance panel position"
+        );
+        ensure!(
+            matches!(options.perf_start_mode.as_str(), "off" | "simple" | "full"),
+            "Choose a performance panel start mode"
+        );
+        ensure!(
+            options.master_volume <= 100,
+            "Master volume must be between 0 and 100%"
+        );
+        ensure!(
+            matches!(options.audio_decoder.as_str(), "auto" | "pure"),
+            "Choose a supported audio decoder"
+        );
+        ensure!(
+            (20..=250).contains(&options.audio_buffer_ms),
+            "Audio buffer latency must be between 20 and 250 ms"
+        );
+        ensure!(
+            options.xma_hold_ms <= 500,
+            "XMA stream hold must be between 0 and 500 ms"
+        );
+        ensure!(
+            (-12..=20).contains(&options.haptics_gain_db),
+            "Haptics gain must be between -12 and +20 dB"
+        );
+        ensure!(
+            matches!(options.rt_fast_trace.as_str(), "auto" | "tlas" | "off"),
+            "Choose a valid fast trace mode"
+        );
+        ensure!(
+            matches!(options.rt_denoiser.as_str(), "auto" | "reflections" | "off"),
+            "Choose a valid title denoiser mode"
+        );
+        ensure!(
             SUPPORTED_LANGUAGES.contains(&self.language.as_str()),
             "Choose a supported launcher language"
         );
@@ -441,6 +549,10 @@ impl Config {
             );
         }
         ensure!(
+            options.stream_pressure_margin_pct.is_none_or(|pct| pct <= 50),
+            "Streaming pressure margin must be between 0 and 50%"
+        );
+        ensure!(
             options
                 .dstorage_cache_gb
                 .is_none_or(|amount| amount <= (u64::MAX >> 30)),
@@ -449,7 +561,7 @@ impl Config {
         ensure!(
             matches!(
                 self.theme.preset.as_str(),
-                "ember" | "obsidian" | "paper" | "zinc" | "chalk"
+                "mist" | "ember" | "obsidian" | "paper" | "zinc" | "chalk"
             ),
             "Unknown theme"
         );
@@ -668,6 +780,9 @@ mod tests {
         let mut config: Config =
             serde_json::from_str(r#"{"launch": {"dlssPreset": "K"}}"#).unwrap();
         assert_eq!(config.launch.dlss_int8, "off");
+        assert_eq!(config.launch.dlss_preset_ultra_quality, "default");
+        assert_eq!(config.launch.stream_pressure_margin_pct, None);
+        assert!(!config.launch.parachute_guard);
         for mode in [
             "off",
             "auto-precision",
@@ -680,6 +795,16 @@ mod tests {
             config.launch.dlss_int8 = mode.into();
             config.validate().unwrap();
         }
+        config.launch.dlss_preset_ultra_quality = "M".into();
+        config.launch.stream_pressure_margin_pct = Some(10);
+        config.launch.parachute_guard = true;
+        config.validate().unwrap();
+        config.launch.stream_pressure_margin_pct = Some(51);
+        assert_eq!(
+            config.validate().unwrap_err().to_string(),
+            "Streaming pressure margin must be between 0 and 50%"
+        );
+        config.launch.stream_pressure_margin_pct = None;
         config.launch.dlss_int8 = "unsupported".into();
         assert_eq!(
             config.validate().unwrap_err().to_string(),
@@ -706,7 +831,7 @@ mod tests {
     }
 
     #[test]
-    fn migrates_legacy_rt_off_to_hardware() {
+    fn preserves_rt_off_and_hardware() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
             dir.path().join("launcher-config.json"),
@@ -714,7 +839,15 @@ mod tests {
         )
         .unwrap();
         let loaded = Config::load(dir.path()).unwrap();
-        assert_eq!(loaded.launch.rt, "hardware");
+        assert_eq!(loaded.launch.rt, "off");
+
+        fs::write(
+            dir.path().join("launcher-config.json"),
+            r#"{"launch": {"rt": "invalid"}}"#,
+        )
+        .unwrap();
+        let fallback = Config::load(dir.path()).unwrap();
+        assert_eq!(fallback.launch.rt, "hardware");
     }
 
     #[test]
@@ -793,7 +926,7 @@ mod tests {
     }
 
     #[test]
-    fn mip_bias_mode_migrates_legacy_null_to_auto_soft_and_preserves_custom_number() {
+    fn mip_bias_mode_migrates_legacy_null_to_auto_and_preserves_custom_number() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
             dir.path().join("launcher-config.json"),
@@ -801,7 +934,7 @@ mod tests {
         )
         .unwrap();
         let auto_cfg = Config::load(dir.path()).unwrap();
-        assert_eq!(auto_cfg.launch.mip_bias_mode, "auto-soft");
+        assert_eq!(auto_cfg.launch.mip_bias_mode, "auto");
         assert_eq!(auto_cfg.launch.mip_bias, None);
         assert!(auto_cfg.launch.image_telemetry);
 

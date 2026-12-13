@@ -424,19 +424,19 @@ fn check_driver(facts: &Facts) -> Option<Check> {
 
 fn check_preset(facts: &Facts, console: &str, texture: &str) -> Option<Check> {
     let (want_console, want_texture) = recommended_preset(facts.vram_gb)?;
-    let title = "Settings for your VRAM";
+    let title = "VRAM & console headroom note";
     let ok = console == want_console && (want_texture == "default" || texture == want_texture);
     let wanted = if want_texture == "default" {
         "Series S".to_owned()
     } else {
-        "Series S and Texture Detail −2 levels (fixes textures staying black or blurry on 6 GB cards)".to_owned()
+        "Series S with Texture Detail at -2 levels for 6 GB VRAM headroom".to_owned()
     };
-    Some(if ok {
-        Check::new("preset", title, Status::Ok, format!("Matches the recommendation for {:.0} GB: {wanted}.", facts.vram_gb))
-    } else {
-        Check::new("preset", title, Status::Warn, format!("Recommended for {:.0} GB: {wanted}.", facts.vram_gb))
-            .fix("Apply recommended", false, false)
-    })
+    Some(Check::new(
+        "preset",
+        title,
+        if ok { Status::Ok } else { Status::Info },
+        format!("Detected {:.0} GB VRAM (typical profile note: {wanted}).", facts.vram_gb),
+    ))
 }
 
 fn check_nvprofile(facts: &Facts, exe: &Path, root: &Path) -> Option<Check> {

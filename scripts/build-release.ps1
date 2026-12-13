@@ -1,16 +1,23 @@
 <#
 .SYNOPSIS
-Builds and packages the portable Windows x64 release (nyxie.exe and nyxie-launcher.exe).
+Builds and packages the portable Windows x64 release (nyxie.exe and nyxie-launcher.exe)
+with bundled verified runtime DLLs and upstream licenses/notices under bin\ and D3D12\.
 .DESCRIPTION
 Both programs are built from the current checkout with a fresh build ID (commit + time) that is
 compiled into them (apps/larp/build.rs, launcher/src-tauri/build.rs). Before and after zipping,
 the script checks that both executables carry that ID, so an executable left over from an
 earlier build or another target folder can never be packaged (v0.4.14 shipped a stale
-nyxie.exe that way). It also refuses a checkout with uncommitted changes and versions that
-disagree between the launcher manifests and CHANGELOG.md.
+nyxie.exe that way). It also refuses a checkout with uncommitted changes, versions that
+disagree across root/launcher manifests and CHANGELOG.md, and missing or unverified runtimes.
 .PARAMETER TargetDir
 Cargo output directory. Defaults to CARGO_TARGET_DIR, then the checkout's target directory.
 The launcher is built into <TargetDir>\launcher.
+.PARAMETER RuntimeDir
+Directory containing verified runtime folders (D3D12\ and bin\). Defaults to NYXIE_RUNTIME_DIR,
+then the repository root.
+.PARAMETER DownloadRuntimes
+Downloads and verifies any missing runtime files into RuntimeDir via scripts\get-runtimes.ps1
+before packaging.
 .PARAMETER SkipBuild
 Packages existing builds. Both must carry a build ID of the current commit, from the same run
 of this script.
@@ -23,11 +30,13 @@ default, so the installer is built only when this switch is passed (and
 .PARAMETER AllowDirty
 Packages a checkout with uncommitted changes, including untracked files (test builds only).
 .EXAMPLE
-.\scripts\build-release.ps1 -TargetDir F:\DevCaches\nyxie-fat
+.\scripts\build-release.ps1 -TargetDir C:\Users\Nyxie\nyxie-target
 #>
 [CmdletBinding()]
 param(
     [string]$TargetDir = $env:CARGO_TARGET_DIR,
+    [string]$RuntimeDir = $env:NYXIE_RUNTIME_DIR,
+    [switch]$DownloadRuntimes,
     [switch]$SkipBuild,
     [switch]$SkipInstaller,
     [switch]$WithInstaller,
@@ -39,6 +48,17 @@ $ErrorActionPreference = 'Stop'
 if ($Help) {
     Get-Help $PSCommandPath -Detailed
     return
+}
+
+# PowerShell 7 binds a $null argument to an empty string, so SetEnvironmentVariable
+# would leave a variable set to "" instead of removing it. Cargo rejects an empty
+# CARGO_PROFILE_RELEASE_CODEGEN_UNITS, so remove the variable explicitly.
+function Set-ProcessEnvironmentVariable([string]$Name, $Value) {
+    if ($null -eq $Value) {
+        Remove-Item -LiteralPath "Env:$Name" -ErrorAction SilentlyContinue
+    } else {
+        [Environment]::SetEnvironmentVariable($Name, [string]$Value, 'Process')
+    }
 }
 
 function Find-Dxc {
@@ -112,34 +132,55 @@ function Get-LauncherVersion([string]$Path) {
     $Matches[1]
 }
 
+function Get-WorkspaceCargoVersion([string]$Path) {
+    $sections = @((Get-Content -LiteralPath $Path -Raw) -csplit '(?m)^(?=\[)' |
+        Where-Object { $_ -cmatch '^\[workspace\.package\]\s' })
+    if ($sections.Count -ne 1 -or $sections[0] -cnotmatch '(?m)^version\s*=\s*"([^"]+)"\s*$') {
+        throw "Expected one [workspace.package] table with a version in '$Path'."
+    }
+    $Matches[1]
+}
+
+function Get-WorkspaceLockVersion([string]$Path) {
+    $packages = @((Get-Content -LiteralPath $Path -Raw) -csplit '(?m)^(?=\[)' |
+        Where-Object {
+            $_ -cmatch '^\[\[package\]\]\s' -and
+            $_ -cmatch '(?m)^name\s*=\s*"(larp(?:-[^"]+)?)"\s*$' -and
+            $_ -cnotmatch '(?m)^source\s*='
+        })
+    if ($packages.Count -eq 0) {
+        throw "Expected at least one workspace larp package in '$Path'."
+    }
+    $versions = @(@(foreach ($pkg in $packages) {
+        if ($pkg -cnotmatch '(?m)^version\s*=\s*"([^"]+)"\s*$') {
+            throw "Expected a version for workspace package in '$Path'."
+        }
+        $Matches[1]
+    }) | Select-Object -Unique)
+    if ($versions.Count -ne 1) {
+        throw "Workspace package versions disagree in '$Path': $($versions -join ', ')."
+    }
+    $versions[0]
+}
+
 # Runs a native command in a folder with extra environment variables, restoring them after.
 function Invoke-Build([string]$Dir, [hashtable]$Env, [scriptblock]$Command) {
     $previous = @{}
-    foreach ($name in $Env.Keys) {
-        $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
-        if ($null -eq $Env[$name]) {
-            # PowerShell turns a $null string argument into "", which cargo
-            # then fails to parse (e.g. CODEGEN_UNITS=""); delete instead.
-            Remove-Item -Path "Env:$name" -ErrorAction SilentlyContinue
-        } else {
-            [Environment]::SetEnvironmentVariable($name, $Env[$name], 'Process')
-        }
-    }
     Push-Location -LiteralPath $Dir
-    # cargo and pnpm report progress on stderr; with output redirected, Windows PowerShell
-    # turns each line into an error record, so failure is judged by the exit code alone.
-    $ErrorActionPreference = 'Continue'
     try {
+        foreach ($name in $Env.Keys) {
+            $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+            Set-ProcessEnvironmentVariable $name $Env[$name]
+        }
+        # cargo and pnpm report progress on stderr; with output redirected, Windows PowerShell
+        # turns each line into an error record, so failure is judged by the exit code alone.
+        $ErrorActionPreference = 'Continue'
         & $Command
         if ($LASTEXITCODE -ne 0) { throw "Build step in '$Dir' failed with exit code $LASTEXITCODE." }
     } finally {
         Pop-Location
         foreach ($name in $previous.Keys) {
-            if ($null -eq $previous[$name]) {
-                Remove-Item -Path "Env:$name" -ErrorAction SilentlyContinue
-            } else {
-                [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process')
-            }
+            Set-ProcessEnvironmentVariable $name $previous[$name]
         }
     }
 }
@@ -147,6 +188,8 @@ function Invoke-Build([string]$Dir, [hashtable]$Env, [scriptblock]$Command) {
 $repo = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '..')).FullName
 if (-not $TargetDir) { $TargetDir = Join-Path $repo 'target' }
 $TargetDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TargetDir)
+if (-not $RuntimeDir) { $RuntimeDir = $repo }
+$RuntimeDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RuntimeDir)
 $launcherTargetDir = Join-Path $TargetDir 'launcher'
 $targetTriple = 'x86_64-pc-windows-msvc'
 $launcherDir = Join-Path $repo 'launcher'
@@ -164,18 +207,71 @@ if (-not $AllowDirty) {
     }
 }
 
-# One version everywhere: the launcher reads its own to offer updates.
+# One version everywhere: root workspace, launcher manifests, locks, and CHANGELOG.md.
 $version = Get-LauncherVersion (Join-Path $launcherDir 'src-tauri\Cargo.toml')
 $versions = [ordered]@{
+    'Cargo.toml' = Get-WorkspaceCargoVersion (Join-Path $repo 'Cargo.toml')
+    'Cargo.lock' = Get-WorkspaceLockVersion (Join-Path $repo 'Cargo.lock')
     'launcher/src-tauri/Cargo.toml' = $version
     'launcher/src-tauri/Cargo.lock' = Get-LauncherVersion (Join-Path $launcherDir 'src-tauri\Cargo.lock')
-    'launcher/src-tauri/tauri.conf.json' = (Get-Content -Raw (Join-Path $launcherDir 'src-tauri\tauri.conf.json') | ConvertFrom-Json).version
-    'launcher/package.json' = (Get-Content -Raw (Join-Path $launcherDir 'package.json') | ConvertFrom-Json).version
-    'CHANGELOG.md' = ([regex]::Match((Get-Content -Raw (Join-Path $repo 'CHANGELOG.md')), '(?m)^## (\d\S*)')).Groups[1].Value
+    'launcher/src-tauri/tauri.conf.json' = (Get-Content -Raw -LiteralPath (Join-Path $launcherDir 'src-tauri\tauri.conf.json') | ConvertFrom-Json).version
+    'launcher/package.json' = (Get-Content -Raw -LiteralPath (Join-Path $launcherDir 'package.json') | ConvertFrom-Json).version
+    'CHANGELOG.md' = ([regex]::Match((Get-Content -Raw -LiteralPath (Join-Path $repo 'CHANGELOG.md')), '(?m)^## (\d\S*)')).Groups[1].Value
 }
 $mismatches = @($versions.Values | Where-Object { $_ -isnot [string] -or $_ -cne $version })
 if ($version -notmatch '^\d+\.\d+\.\d+$' -or $mismatches.Count) {
     throw "Versions disagree: $(($versions.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ')."
+}
+
+# Nyxie ships portable-only: the NSIS installer is opt-in via -WithInstaller.
+$makensis = if (-not $SkipInstaller -and $WithInstaller) { Find-Makensis } else { $null }
+
+# Verify and stage the bundled runtime DLLs + licenses before the long build (unless -DownloadRuntimes).
+$getRuntimes = Join-Path $PSScriptRoot 'get-runtimes.ps1'
+if (-not (Test-Path -LiteralPath $getRuntimes -PathType Leaf)) {
+    throw "Missing runtime script '$getRuntimes'."
+}
+if ($DownloadRuntimes) {
+    & $getRuntimes -Destination $RuntimeDir
+}
+& $getRuntimes -Destination $RuntimeDir -VerifyOnly
+
+$runtimeManifest = @(& $getRuntimes -Manifest)
+if ($runtimeManifest.Count -eq 0) {
+    throw "Runtime manifest from '$getRuntimes' is empty."
+}
+$runtimeCopies = [ordered]@{}
+$runtimeHashes = @{}
+foreach ($component in $runtimeManifest) {
+    $folderRel = $component.Folder.Replace('\', '/').Trim('/')
+    foreach ($file in $component.Files) {
+        $fileRel = $file.Name.Replace('\', '/').TrimStart('/')
+        $entryRel = if ($folderRel) { "$folderRel/$fileRel" } else { $fileRel }
+        if ($entryRel -notmatch '^[a-zA-Z0-9_./-]+$' -or $entryRel.Contains('..')) {
+            throw "Unexpected runtime entry path: $entryRel"
+        }
+        if ($runtimeCopies.Contains($entryRel)) {
+            throw "Duplicate runtime entry path: $entryRel"
+        }
+        $runtimeCopies[$entryRel] = Join-Path $RuntimeDir ($entryRel.Replace('/', '\'))
+        $runtimeHashes[$entryRel] = $file.Sha256.ToLowerInvariant()
+    }
+}
+
+$strippedJunk = New-Object System.Collections.Generic.List[string]
+foreach ($topDirName in @('D3D12', 'bin')) {
+    $topDir = Join-Path $RuntimeDir $topDirName
+    if (Test-Path -LiteralPath $topDir -PathType Container) {
+        foreach ($item in Get-ChildItem -LiteralPath $topDir -Recurse -File -Force) {
+            $itemRel = $item.FullName.Substring($RuntimeDir.Length).TrimStart('\', '/').Replace('\', '/')
+            if (-not $runtimeCopies.Contains($itemRel)) {
+                $strippedJunk.Add($itemRel)
+            }
+        }
+    }
+}
+if ($strippedJunk.Count -gt 0) {
+    Write-Host ("Stripped {0} unneeded temp/pdb/extra file(s) from runtime staging: {1}" -f $strippedJunk.Count, (($strippedJunk | Select-Object -First 10) -join ', '))
 }
 
 $exe = Join-Path $TargetDir "$targetTriple\release\nyxie.exe"
@@ -229,6 +325,7 @@ if ($SkipBuild) {
         RUSTFLAGS = '-C target-cpu=x86-64-v3'
         CARGO_ENCODED_RUSTFLAGS = $null
         CARGO_TARGET_DIR = $TargetDir
+        CARGO_INCREMENTAL = '0'
         CARGO_PROFILE_RELEASE_LTO = 'fat'
         CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'
         NYXIE_BUILD_ID = $buildId
@@ -241,6 +338,7 @@ if ($SkipBuild) {
         CARGO_PROFILE_RELEASE_LTO = $null
         CARGO_PROFILE_RELEASE_CODEGEN_UNITS = $null
         CARGO_TARGET_DIR = $launcherTargetDir
+        CARGO_INCREMENTAL = '0'
         NYXIE_BUILD_ID = $buildId
     } { cargo build --release --locked }
 }
@@ -253,7 +351,7 @@ $shaderSource = Join-Path $repo 'shaders\replace'
 $shaderOutput = Join-Path $repo 'target\shader-replace'
 # Exclude shaders listed in RETIRED (crates/larp-gpu/src/shader_replace.rs) so clean installs
 # do not ship unused graphics-stage replacements or log "is retired" lines on boot (#227).
-$shaderReplaceRs = Get-Content -Raw (Join-Path $repo 'crates\larp-gpu\src\shader_replace.rs')
+$shaderReplaceRs = Get-Content -Raw -LiteralPath (Join-Path $repo 'crates\larp-gpu\src\shader_replace.rs')
 # Fail closed if the Rust format changes, even if some entries still look valid.
 $retiredBlocks = [regex]::Matches(($shaderReplaceRs -replace '(?m)//.*$', ''),
     '(?ms)^[ \t]*const RETIRED:\s*&\[&str\]\s*=\s*&\[(.*?)\];')
@@ -297,7 +395,6 @@ $shaderFiles = foreach ($source in $sources) {
     $output
 }
 
-
 $package = 'nyxie-win64'
 $zipName = "$package.zip"
 $setupName = 'Nyxie-Setup.exe'
@@ -306,8 +403,6 @@ $release = Join-Path $dist $package
 $stage = Join-Path $dist ('.release-' + [guid]::NewGuid().ToString('N') + '.part')
 $payload = Join-Path $stage $package
 $backup = Join-Path $stage 'previous'
-# Nyxie ships portable-only: the NSIS installer is opt-in via -WithInstaller.
-$makensis = if (-not $SkipInstaller -and $WithInstaller) { Find-Makensis } else { $null }
 
 $rootFiles = @('nyxie.exe', 'nyxie-launcher.exe', 'LICENSE', 'README.md', 'CHANGELOG.md')
 $subfolders = @{
@@ -325,7 +420,18 @@ $copies = [ordered]@{
     'licenses/VI-Ultrawide-CREDITS.txt' = 'crates\larp-ultrawide\CREDITS.txt'
 }
 
-# A release folder where someone installed runtimes or copied personal data is in use.
+# Build allowed runtime folder/file set so existing release validation accepts previously
+# packaged D3D12/ and bin/ while still protecting any user configs, saves, or mods.
+$allowedRuntimeDirs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+foreach ($entryRel in $runtimeCopies.Keys) {
+    $dir = Split-Path -Parent $entryRel.Replace('/', '\')
+    while ($dir) {
+        [void]$allowedRuntimeDirs.Add($dir.Replace('\', '/'))
+        $dir = Split-Path -Parent $dir
+    }
+}
+
+# A release folder where someone copied personal data, saves, configs, or extra mods is in use.
 if (Test-Path -LiteralPath $release) {
     $existing = Get-Item -LiteralPath $release -Force
     if (-not $existing.PSIsContainer -or $existing.FullName -ne $release -or
@@ -336,8 +442,20 @@ if (Test-Path -LiteralPath $release) {
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw "Move '$($item.FullName)' out of the release folder before rebuilding."
         }
-        if ($item.PSIsContainer -and $item.Name -eq 'bin') {
-            # Downloaded runtimes live in bin\ in a used folder; not payload.
+        if ($item.PSIsContainer -and ($item.Name -in @('D3D12', 'bin'))) {
+            foreach ($sub in Get-ChildItem -LiteralPath $item.FullName -Recurse -Force) {
+                if ($sub.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                    throw "Move '$($sub.FullName)' out of the release folder before rebuilding."
+                }
+                $rel = $sub.FullName.Substring($release.Length).TrimStart('\', '/').Replace('\', '/')
+                if ($sub.PSIsContainer) {
+                    if (-not $allowedRuntimeDirs.Contains($rel)) {
+                        throw "Move '$($sub.FullName)' out of the release folder before rebuilding."
+                    }
+                } elseif (-not $runtimeCopies.Contains($rel)) {
+                    throw "Move '$($sub.FullName)' out of the release folder before rebuilding."
+                }
+            }
             continue
         }
         if ($item.PSIsContainer -and $subfolders.ContainsKey($item.Name)) {
@@ -366,36 +484,60 @@ try {
     foreach ($shader in $shaderFiles) {
         Copy-Item -LiteralPath $shader.FullName -Destination (Join-Path $payload 'shader-replace')
     }
+    foreach ($entryRel in $runtimeCopies.Keys) {
+        $dest = Join-Path $payload ($entryRel.Replace('/', '\'))
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $dest))
+        Copy-Item -LiteralPath $runtimeCopies[$entryRel] -Destination $dest
+    }
 
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = Join-Path $stage $zipName
     $entryNames = @('nyxie.exe', 'nyxie-launcher.exe') + @($copies.Keys) +
-        @($shaderFiles | ForEach-Object { "shader-replace/$($_.Name)" })
+        @($shaderFiles | ForEach-Object { "shader-replace/$($_.Name)" }) +
+        @($runtimeCopies.Keys)
     $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
     try {
         foreach ($entryName in $entryNames) {
             [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-                $archive, (Join-Path $payload $entryName), $entryName, [IO.Compression.CompressionLevel]::Optimal)
+                $archive, (Join-Path $payload ($entryName.Replace('/', '\'))), $entryName, [IO.Compression.CompressionLevel]::Optimal)
         }
     } finally {
         $archive.Dispose()
     }
 
-    # Check what was zipped, not only what was built: every file present, both programs this build.
+    # Check what was zipped, not only what was built: every file present, no junk, both programs this build,
+    # and every bundled runtime entry matches its pinned SHA-256 digest.
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+    $sha = [Security.Cryptography.SHA256]::Create()
     try {
         $entries = @{}
         foreach ($entry in $archive.Entries) { $entries[$entry.FullName] = $entry }
         $missing = @($entryNames | Where-Object { -not $entries.ContainsKey($_) })
         if ($missing) { throw "The zip is missing: $($missing -join ', ')." }
+        $extra = @($entries.Keys | Where-Object { $entryNames -notcontains $_ })
+        if ($extra) { throw "The zip contains unexpected entries: $($extra -join ', ')." }
+        $junk = @($entries.Keys | Where-Object { $_ -match '\.(pdb|tmp|part|log|dmp|mdmp)$' })
+        if ($junk) { throw "The zip contains disallowed temp/debug files: $($junk -join ', ')." }
         foreach ($name in @('nyxie.exe', 'nyxie-launcher.exe')) {
             $memory = New-Object IO.MemoryStream
             $stream = $entries[$name].Open()
             try { $stream.CopyTo($memory) } finally { $stream.Dispose() }
             Assert-BuildId "zipped $name" $memory.ToArray() $buildId
         }
+        foreach ($entryRel in $runtimeCopies.Keys) {
+            $stream = $entries[$entryRel].Open()
+            try {
+                $digest = ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLowerInvariant()
+            } finally {
+                $stream.Dispose()
+            }
+            if ($digest -ne $runtimeHashes[$entryRel]) {
+                throw "Zipped runtime '$entryRel' has SHA-256 $digest, expected $($runtimeHashes[$entryRel])."
+            }
+        }
     } finally {
+        $sha.Dispose()
         $archive.Dispose()
     }
 
@@ -462,4 +604,4 @@ try {
 }
 
 $installerNote = if ($makensis) { ", $(Join-Path $dist $setupName)" } else { '' }
-Write-Host "Wrote $(Join-Path $dist $zipName)$installerNote and SHA256SUMS.txt: v$version, build $buildId ($(@($shaderFiles).Count) shader files)."
+Write-Host "Wrote $(Join-Path $dist $zipName)$installerNote and SHA256SUMS.txt: v$version, build $buildId ($(@($shaderFiles).Count) shader files, $($runtimeCopies.Count) runtime files)."

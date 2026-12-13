@@ -1,14 +1,25 @@
 export type Values = Record<string, string>
 export type Language = 'auto' | 'en' | 'id'
-export type Tab = 'Play' | 'Setup' | 'Settings' | 'Runtimes' | 'Console'
+export type Tab = 'Library' | 'Warmup' | 'Mods' | 'Settings'
+export type LibraryView = 'overview' | 'settings' | 'setup' | 'runtimes' | 'logs'
 export type ProcessKind = 'play' | 'shaders' | 'profile'
-export type SettingsTab = 'graphics' | 'upscaling' | 'keybinds' | 'game' | 'advanced'
+export type SettingsTab =
+  | 'picture'
+  | 'upscaling'
+  | 'raytracing'
+  | 'quality'
+  | 'perfpanel'
+  | 'controls'
+  | 'language'
+  | 'sound'
+  | 'about'
 export type SprintMode = 'click' | 'hold' | 'tap' | 'holda'
 export type PromptStyle = 'auto' | 'keys' | 'xbox' | 'playstation'
 export type AutoCenterMode = 'auto' | 'off' | 'on'
 export type LogFilter = 'all' | 'game' | 'shaders'
-export type PresetId = 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk' | 'ink'
-export type BackendPresetId = 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk'
+export type PresetId = 'mist' | 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk' | 'ink'
+export type BackendPresetId = 'mist' | 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk'
+export type HeroShaderMode = 'mist' | 'topo' | 'grid' | 'off'
 
 export interface Paths {
   gameDir: string
@@ -30,6 +41,7 @@ export interface LaunchOptions {
   viceCityPack: boolean
   dlssPreset: string
   dlssPresetDlaa: string
+  dlssPresetUltraQuality: string
   dlssPresetQuality: string
   dlssPresetBalanced: string
   dlssPresetPerformance: string
@@ -40,18 +52,37 @@ export interface LaunchOptions {
   mipBias: number | null
   anisotropy: string
   imageTelemetry: boolean
+  streamPressureMarginPct: number | null
   subrenderWorkers: number
   lazyPipelines: boolean
+  gpuCrashDiagnostics: boolean
+  parachuteGuard: boolean
   perfOverlay: boolean
+  perfKey: string
+  perfAdvKey: string
+  perfPosition: string
+  perfStartMode: string
+  perfSections: string
   hidePipelineBanner: boolean
   autoMinimize: boolean
   gameLanguage: string
   ultrawide: boolean
+  modsEnabled: boolean
   allowTearing: boolean
   vsync: boolean
   asyncCompute: boolean
   f16Native: boolean
   weatherFix: boolean
+  masterVolume: number
+  audioMuted: boolean
+  audioDecoder: string
+  audioAsync: boolean
+  audioBufferMs: number
+  audioPriority: boolean
+  xmaHoldMs: number
+  hapticsGainDb: number
+  rtFastTrace: string
+  rtDenoiser: string
   dsTriggers: boolean
   dsTriggerStrength: string
   dsLightbar: string
@@ -116,8 +147,58 @@ export interface UpdateProgress {
 export interface Hardware {
   gpu: string | null
   vramBytes: number | null
+  vendorId: number
+  deviceId: number
+  rtxGen: number | null
+  nvidiaDriver: string | null
+  cpuName: string | null
   logicalCores: number
+  physicalCores: number
+  pCores: number
+  eCores: number
+  l1CacheKb: number
+  l2CacheKb: number
+  l3CacheKb: number
+  gpuVendor: string
+  gpuArch: string
+  gpuTier: number
+  amdRdnaGen: number | null
+  intelArcGen: number | null
+  supportsDxr: boolean
+  supportsDlss: boolean
+  supportsNativeDlssFg: boolean
+  supportsAntilag2: boolean
+  supportsXell: boolean
+  totalRamBytes: number | null
+  monitorWidth: number | null
+  monitorHeight: number | null
+  monitorHz: number | null
   os: string
+}
+
+export interface CacheTelemetry {
+  shaderBlobsCount: number
+  createdShadersBytes: number | null
+  createdPipelinesBytes: number | null
+  drawnPipelinesCount: number | null
+  dstorageBytes: number | null
+  shaderReplacePacks: number
+}
+
+export interface ModEntry {
+  fileName: string
+  displayName: string
+  kind: string
+  enabled: boolean
+  sizeBytes: number
+}
+
+export interface ModsState {
+  folder: string
+  folderExists: boolean
+  ultrawideIni: string
+  ultrawideIniExists: boolean
+  mods: ModEntry[]
 }
 
 export interface ProcessStatus {

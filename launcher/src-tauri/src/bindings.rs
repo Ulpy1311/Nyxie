@@ -15,6 +15,9 @@ pub const ACTION_KEYS: &[&str] = &[
     "MoveLeft",
     "MoveRight",
     "Sprint",
+    "Jump",
+    "Crouch",
+    "Reload",
     "RT",
     "LT",
     "A",
@@ -50,6 +53,9 @@ pub const ACTION_KEYS: &[&str] = &[
 /// Newer native/vehicle/minigame action keys whose defaults are filled in when
 /// loading an older `bindings.ini` that didn't mention them at all.
 const BACKFILL_ACTIONS: &[&str] = &[
+    "Jump",
+    "Crouch",
+    "Reload",
     "Headlights",
     "QuickThrow",
     "SwitchShoulder",
@@ -97,14 +103,15 @@ impl Default for Bindings {
             ("MoveDown", &["S"][..]),
             ("MoveLeft", &["A"][..]),
             ("MoveRight", &["D"][..]),
-            // Default is empty because A = Shift, Enter maps Shift directly to
-            // Run/Sprint on GTA VI's Classic scheme without crouching.
-            ("Sprint", &[][..]),
+            ("Sprint", &["Shift"][..]),
+            ("Jump", &["Space"][..]),
+            ("Crouch", &["Ctrl"][..]),
+            ("Reload", &["R"][..]),
             ("RT", &["Mouse1"][..]),
             ("LT", &["Mouse2"][..]),
-            ("A", &["Shift", "Enter"][..]),
-            ("B", &["R", "Backspace"][..]),
-            ("X", &["Space", "X"][..]),
+            ("A", &["Space", "Enter"][..]),
+            ("B", &["Backspace"][..]),
+            ("X", &["X"][..]),
             ("Y", &["F"][..]),
             ("LB", &["Tab"][..]),
             ("RB", &["Q", "Mouse5"][..]),
@@ -148,7 +155,7 @@ impl Default for Bindings {
             vehicle_auto_center: "auto".to_owned(),
             native_actions: true,
             wheel_weapon_switch: true,
-            sprint_mode: "tap".to_owned(),
+            sprint_mode: "hold".to_owned(),
             keys,
         }
     }
@@ -357,6 +364,7 @@ const ACTION_ALIASES: &[(&str, &str)] = &[
     ("aircraft_yaw_right", "AircraftYawRight"),
     ("YawRight", "AircraftYawRight"),
     ("right_stick_mouse", "RightStickMouse"),
+    ("Duck", "Crouch"),
 ];
 
 fn canonical_action(name: &str) -> Option<&'static str> {
@@ -390,7 +398,7 @@ fn parse_with_extras(text: &str, mut keep: impl FnMut(&str)) -> Result<Bindings>
         vehicle_auto_center: defaults.vehicle_auto_center.clone(),
         native_actions: defaults.native_actions,
         wheel_weapon_switch: defaults.wheel_weapon_switch,
-        sprint_mode: "click".to_owned(),
+        sprint_mode: defaults.sprint_mode.clone(),
         keys: ACTION_KEYS
             .iter()
             .map(|&k| (k.to_owned(), Vec::new()))
@@ -599,6 +607,9 @@ pub fn format_ini(b: &Bindings) -> String {
     };
 
     for action in [
+        "Jump",
+        "Crouch",
+        "Reload",
         "Headlights",
         "QuickThrow",
         "SwitchShoulder",
@@ -645,13 +656,57 @@ pub fn format_ini(b: &Bindings) -> String {
     out
 }
 
+fn eq_ignore_case_list(actual: &[String], expected: &[&str]) -> bool {
+    actual.len() == expected.len()
+        && actual
+            .iter()
+            .zip(expected.iter())
+            .all(|(a, e)| a.eq_ignore_ascii_case(e))
+}
+
+fn is_unmigrated_legacy_stock(raw: &str, b: &Bindings) -> bool {
+    let mentions_native_foot = raw.lines().any(|line| {
+        let k = line.split('=').next().unwrap_or("").trim();
+        k.eq_ignore_ascii_case("Jump")
+            || k.eq_ignore_ascii_case("Crouch")
+            || k.eq_ignore_ascii_case("Duck")
+            || k.eq_ignore_ascii_case("Reload")
+    });
+    if mentions_native_foot {
+        return false;
+    }
+    let get = |k: &str| b.keys.get(k).map(Vec::as_slice).unwrap_or(&[]);
+    b.sprint_mode == "tap"
+        && get("Sprint").is_empty()
+        && eq_ignore_case_list(get("A"), &["Shift", "Enter"])
+        && eq_ignore_case_list(get("B"), &["R", "Backspace"])
+        && eq_ignore_case_list(get("X"), &["Space", "X"])
+}
+
 pub fn load(path: &Path) -> Result<BindingsPayload> {
     match fs::read_to_string(path) {
-        Ok(text) => Ok(BindingsPayload {
-            path: path.to_owned(),
-            exists: true,
-            bindings: parse(&text)?,
-        }),
+        Ok(text) => {
+            let mut extras = String::new();
+            let mut parsed = parse_with_extras(&text, |line| {
+                extras.push_str(line);
+                extras.push('\n');
+            })?;
+            if is_unmigrated_legacy_stock(&text, &parsed) {
+                let defaults = Bindings::default();
+                parsed.sprint_mode = defaults.sprint_mode;
+                for k in ["Sprint", "Jump", "Crouch", "Reload", "A", "B", "X"] {
+                    if let Some(v) = defaults.keys.get(k) {
+                        parsed.keys.insert(k.to_owned(), v.clone());
+                    }
+                }
+                let _ = write_bindings(path, parsed.clone(), &extras);
+            }
+            Ok(BindingsPayload {
+                path: path.to_owned(),
+                exists: true,
+                bindings: parsed,
+            })
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BindingsPayload {
             path: path.to_owned(),
             exists: false,
@@ -726,8 +781,12 @@ mod tests {
         assert!(text.contains("VehicleAutoCenter = auto"));
         assert!(text.contains("NativeActions = 1"));
         assert!(text.contains("WheelWeaponSwitch = 1"));
-        assert!(text.contains("Sprint = none"));
-        assert!(text.contains("A = Shift, Enter"));
+        assert!(text.contains("Sprint = Shift"));
+        assert!(text.contains("SprintMode = hold"));
+        assert!(text.contains("Jump = Space"));
+        assert!(text.contains("Crouch = Ctrl"));
+        assert!(text.contains("Reload = R"));
+        assert!(text.contains("A = Space, Enter"));
         assert!(text.contains("Enabled = 1"));
         let parsed = parse(&text).expect("default ini should parse cleanly");
         assert_eq!(parsed, def);
@@ -889,5 +948,29 @@ mod tests {
         assert_eq!(write_target, data.join("bindings.ini"));
         assert!(write_target.is_file());
         assert!(fs::read_to_string(&write_target).unwrap().contains("Keep = yes"));
+    }
+
+    #[test]
+    fn omitted_sprint_mode_preserves_default_and_legacy_stock_migrates_once() {
+        let parsed = parse("Sensitivity = 0.14\nMoveUp = W\n").unwrap();
+        assert_eq!(parsed.sprint_mode, "hold");
+        assert_eq!(parsed.sprint_mode, Bindings::default().sprint_mode);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bindings.ini");
+        fs::write(
+            &path,
+            "Sensitivity = 0.135\nSprint = none\nSprintMode = tap\nA = Shift, Enter\nB = R, Backspace\nX = Space, X\nLS = Ctrl\n",
+        )
+        .unwrap();
+        let upgraded = load(&path).unwrap().bindings;
+        assert_eq!(upgraded.sprint_mode, "hold");
+        assert_eq!(upgraded.keys["Sprint"], vec!["Shift"]);
+        assert_eq!(upgraded.keys["Jump"], vec!["Space"]);
+        assert_eq!(upgraded.keys["Crouch"], vec!["Ctrl"]);
+        assert_eq!(upgraded.keys["Reload"], vec!["R"]);
+        assert_eq!(upgraded.keys["A"], vec!["Space", "Enter"]);
+        assert_eq!(upgraded.keys["B"], vec!["Backspace"]);
+        assert_eq!(upgraded.keys["X"], vec!["X"]);
     }
 }

@@ -26,7 +26,7 @@ const formattedMessages: readonly [RegExp, string][] = [
   [/^Fetching checksums for v([^\s]+)\u2026$/, 'Fetching checksums for v{0}\u2026'],
   [/^Downloading Nyxie v([^\s]+)\u2026$/, 'Downloading Nyxie v{0}\u2026'],
   [/^Installing Nyxie v([^\s]+)\u2026$/, 'Installing Nyxie v{0}\u2026'],
-  [/^Updated to v([^\s]+) \u2014 restarting Nyxie\u2026$/, 'Updated to v{0} \u2014 restarting Nyxie\u2026'],
+  [/^Updated to v([^\s]+): restarting Nyxie\u2026$/, 'Updated to v{0}: restarting Nyxie\u2026'],
   [/^Starting nyxie\.exe: (.+)$/, 'Starting nyxie.exe: {0}'],
   [/^Starting nyxie\.exe$/, 'Starting nyxie.exe'],
   [/^Verifying (.+)$/, 'Verifying {0}'],

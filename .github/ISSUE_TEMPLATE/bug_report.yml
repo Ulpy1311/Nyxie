@@ -5,18 +5,16 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting! Reports with **logs and specs** get fixed far faster; without them we usually can't do anything.
+        Thanks for reporting! Reports with **logs and specs** get fixed far faster; without them we usually can't diagnose much.
 
-        **Before you post:** update to the latest Nyxie (launcher sidebar → Check updates) and open **PC Setup** in the launcher; it fixes the most common causes of crashes (pagefile, NVIDIA profile, GPU choice).
-
-        Nyxie is **NVIDIA only**. On AMD, please use [LarpCity's AMD build](https://github.com/larpcity/larp/releases).
+        **Before you post:** open **PC Setup** in the launcher and verify your runtimes in **Library -> Runtimes**; make sure your `nyxie` folder is extracted outside your GTA VI folder (`E:\nyxie`, not `E:\GTA\nyxie`).
 
   - type: input
     id: version
     attributes:
       label: Nyxie version
       description: Shown at the bottom of the launcher sidebar.
-      placeholder: v0.4.13
+      placeholder: v1.1.0
     validations:
       required: true
 
@@ -31,9 +29,9 @@ body:
   - type: input
     id: driver
     attributes:
-      label: NVIDIA driver version
-      description: Shown in PC Setup, or NVIDIA App → Drivers.
-      placeholder: "621.47"
+      label: GPU driver version
+      description: Shown in PC Setup or your GPU control panel (NVIDIA / AMD Adrenalin / Intel Arc).
+      placeholder: "572.42 / Adrenalin 25.x / Arc 32.x"
     validations:
       required: true
 
@@ -125,5 +123,5 @@ body:
           required: true
         - label: I opened PC Setup and applied the recommended fixes (or say below why not).
           required: false
-        - label: I use an NVIDIA graphics card.
+        - label: I extracted Nyxie in its own folder outside the GTA VI directory.
           required: true

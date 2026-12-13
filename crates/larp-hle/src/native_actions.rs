@@ -118,7 +118,10 @@ const SCAN_CADENCE: u64 = 30;
 
 const HASH_NEXT_WEAPON: u32 = 0xfd0f_0c2c;
 const HASH_PREV_WEAPON: u32 = 0xcc10_75a7;
+const HASH_SPRINT: u32 = 0x8ffc_75d6;
 const HASH_JUMP: u32 = 0xd9d0_e1c0;
+const HASH_DUCK: u32 = 0xdb09_6b85;
+const HASH_RELOAD: u32 = 0xe30c_d707;
 const HASH_HUD_QUICK_SELECT_NEXT_ITEM: u32 = 0x1dfc_62af;
 const HASH_HUD_QUICK_SELECT_PREV_ITEM: u32 = 0x038a_c8cf;
 const HASH_VEH_HEADLIGHT_NEXT: u32 = 0xde54_e22b;
@@ -234,10 +237,14 @@ const SLOT_QUICK_THROW: usize = 5;
 const SLOT_SWITCH_SHOULDER: usize = 6;
 const SLOT_DIVE: usize = 7;
 const SLOT_VEHICLE_AIM: usize = 8;
-const SLOT_COUNT: usize = 9;
+const SLOT_SPRINT: usize = 9;
+const SLOT_JUMP: usize = 10;
+const SLOT_DUCK: usize = 11;
+const SLOT_RELOAD: usize = 12;
+const SLOT_COUNT: usize = 13;
 
 /// Existing-mapping actions to patch: `(control_hash, slot, label)`.
-const PATCH_TARGETS: [(u32, usize, &str); 9] = [
+const PATCH_TARGETS: [(u32, usize, &str); 13] = [
     (HASH_HUD_QUICK_SELECT_NEXT_ITEM, SLOT_WHEEL_NEXT_HUD, "INPUT_HUD_QUICK_SELECT_NEXT_ITEM"),
     (HASH_HUD_QUICK_SELECT_PREV_ITEM, SLOT_WHEEL_PREV_HUD, "INPUT_HUD_QUICK_SELECT_PREV_ITEM"),
     (HASH_VEH_HEADLIGHT_NEXT, SLOT_HEADLIGHTS, "INPUT_VEH_HEADLIGHT_NEXT"),
@@ -247,6 +254,10 @@ const PATCH_TARGETS: [(u32, usize, &str); 9] = [
     (HASH_SWITCH_SHOULDER, SLOT_SWITCH_SHOULDER, "INPUT_SWITCH_SHOULDER"),
     (HASH_DIVE, SLOT_DIVE, "INPUT_DIVE"),
     (HASH_VEH_CAR_AIM, SLOT_VEHICLE_AIM, "INPUT_VEH_CAR_AIM"),
+    (HASH_SPRINT, SLOT_SPRINT, "INPUT_SPRINT"),
+    (HASH_JUMP, SLOT_JUMP, "INPUT_JUMP"),
+    (HASH_DUCK, SLOT_DUCK, "INPUT_DUCK"),
+    (HASH_RELOAD, SLOT_RELOAD, "INPUT_RELOAD"),
 ];
 
 /// Boat aim shares `SLOT_VEHICLE_AIM` with car aim.
@@ -488,6 +499,18 @@ impl StickContext {
             _ => Self::Idle,
         }
     }
+}
+
+pub(crate) fn sprint_bridged() -> bool {
+    SLOT_USES_BUTTON[SLOT_SPRINT].load(Ordering::Acquire)
+}
+
+pub(crate) fn jump_bridged() -> bool {
+    SLOT_USES_BUTTON[SLOT_JUMP].load(Ordering::Acquire)
+}
+
+pub(crate) fn duck_bridged() -> bool {
+    SLOT_USES_BUTTON[SLOT_DUCK].load(Ordering::Acquire)
 }
 
 pub(crate) fn right_stick_context(seat: impl FnOnce() -> crate::vehicle::Seat) -> StickContext {
@@ -1439,6 +1462,36 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings) {
         && !mnk::force_on_foot_mode()
         && crate::vehicle::keyboard_driving();
 
+    let seat = if in_world && !unlocked && !mnk::force_on_foot_mode() && crate::vehicle::keyboard_driving() {
+        crate::vehicle::seat()
+    } else {
+        crate::vehicle::Seat::None
+    };
+    let in_vehicle = matches!(
+        seat,
+        crate::vehicle::Seat::Driver
+            | crate::vehicle::Seat::BoatDriver
+            | crate::vehicle::Seat::AircraftPilot
+    );
+    let quick_nav = in_world && !unlocked && mnk::quick_nav_held_now(&vk_down);
+    let sprint_down = in_world
+        && !unlocked
+        && !radial
+        && !in_vehicle
+        && mnk::sprint_keys_held_now(&vk_down);
+    let jump_down = in_world
+        && !unlocked
+        && !radial
+        && !quick_nav
+        && !in_vehicle
+        && vk_down(cfg.jump);
+    let duck_down = in_world
+        && !unlocked
+        && !radial
+        && seat == crate::vehicle::Seat::None
+        && vk_down(cfg.crouch);
+    let reload_down = in_world && !unlocked && !radial && vk_down(cfg.reload);
+
     let desired: [bool; SLOT_COUNT] = [
         wheel_dir == Some(WheelDir::Down) && !radial, // SLOT_WHEEL_NEXT_FOOT
         wheel_dir == Some(WheelDir::Up) && !radial,   // SLOT_WHEEL_PREV_FOOT
@@ -1449,6 +1502,10 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings) {
         in_world && vk_down(cfg.switch_shoulder),     // SLOT_SWITCH_SHOULDER
         in_world && vk_down(cfg.dive),                // SLOT_DIVE
         vehicle_aim_allowed && vk_down(cfg.vehicle_aim), // SLOT_VEHICLE_AIM
+        sprint_down,                                  // SLOT_SPRINT
+        jump_down,                                    // SLOT_JUMP
+        duck_down,                                    // SLOT_DUCK
+        reload_down,                                  // SLOT_RELOAD
     ];
 
     // SAFETY: verified `KBM_SET_SOURCE` prologue and `KBM_DEVICE` address.
@@ -1485,7 +1542,10 @@ mod tests {
     fn joaat_matches_known_gtavi_controls() {
         assert_eq!(joaat("INPUT_NEXT_WEAPON"), HASH_NEXT_WEAPON);
         assert_eq!(joaat("INPUT_PREV_WEAPON"), HASH_PREV_WEAPON);
+        assert_eq!(joaat("INPUT_SPRINT"), HASH_SPRINT);
         assert_eq!(joaat("INPUT_JUMP"), HASH_JUMP);
+        assert_eq!(joaat("INPUT_DUCK"), HASH_DUCK);
+        assert_eq!(joaat("INPUT_RELOAD"), HASH_RELOAD);
         assert_eq!(joaat("INPUT_HUD_QUICK_SELECT_NEXT_ITEM"), HASH_HUD_QUICK_SELECT_NEXT_ITEM);
         assert_eq!(joaat("INPUT_HUD_QUICK_SELECT_PREV_ITEM"), HASH_HUD_QUICK_SELECT_PREV_ITEM);
         assert_eq!(joaat("INPUT_VEH_HEADLIGHT_NEXT"), HASH_VEH_HEADLIGHT_NEXT);

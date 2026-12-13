@@ -102,8 +102,10 @@ mod telemetry;
 mod primitive;
 pub mod query;
 pub mod queue;
-mod queues;
+pub mod antilag2;
+pub mod queues;
 pub mod reflex;
+pub mod xell;
 pub mod streamline;
 pub mod regions;
 mod residency;
@@ -125,6 +127,7 @@ mod nullviews;
 #[cfg(feature = "diagnostics")]
 mod skinstat;
 pub mod signature;
+pub mod sys_telemetry;
 pub mod texevents;
 #[cfg(feature = "diagnostics")]
 mod pickwatch;
@@ -144,9 +147,8 @@ pub mod wcdemand;
 mod writers;
 
 pub use host::{
-    alt_enter, ask_display_mode, display_mode_status, on_background_thread, on_every_report,
-    on_failure, on_frame_thread, set_frame_threads,
-    on_report, on_window_input, window_input,
+    alt_enter, ask_display_mode, closes_game_window, display_mode_status, on_background_thread, on_every_report,
+    on_failure, on_frame_thread, on_report, on_window_gone, on_window_input, set_frame_threads, window_input,
 };
 pub use hostmem::title_wc_heap;
 pub use titleviews::title_memory_view;

@@ -41,6 +41,16 @@ use windows::core::s;
 
 use crate::host::{HostList, host};
 
+fn clamp_source(parts: u32) -> String {
+    format!(
+        "static const uint SPLIT = {parts}u;\n\
+         static const uint BUDGET = {BUDGET}u;\n\
+         static const uint PART = {PART}u;\n\
+         static const uint PART_WORDS = {}u;\n{SOURCE}",
+        PART_BYTES / 4
+    )
+}
+
 // Written for both compilers `D3DCompile` may be: Microsoft's and, under
 // Wine, vkd3d-shader's, which lacks `ByteAddressBuffer`/`RWByteAddressBuffer`
 // methods, `[allow_uav_condition]`, and embedded `[RootSignature(...)]`.
@@ -66,12 +76,10 @@ RWStructuredBuffer<uint> dst_args : register(u0);
 // The list's work so far (vertex instances, threads): past the budget,
 // records run empty.
 RWStructuredBuffer<uint> budget : register(u1);
-static const uint BUDGET = 1u << 27;
 // The vertices or indices an instance from which a draw record runs empty.
 static const uint MOST_DRAW = 1u << 23;
 // Groups of one dispatch; more run empty.
 static const uint GROUPS = 1u << 20;
-static const uint SPLIT = 2;
 // Each group charges the budget once: the costs of its records go here,
 // one thread charges their sum, saturating as each record would in lane
 // order, and every thread then reads whether its own record fitted. A
@@ -177,10 +185,10 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     } else if (active && rkind == 2) {
         uint3 given = uint3(src_args[src_at], src_args[src_at + 1u], src_args[src_at + 2u]);
         orig = given;
-        uint3 g = min(given, uint3(65535u, 65535u, 65535u));
+        uint3 g = min(given, uint3(PART, PART, PART));
         // In parts: one dimension, and not the garbage of an argument
         // nothing wrote.
-        if (split && g.y <= 1u && g.z <= 1u && given.x <= SPLIT * 65535u) {
+        if (split && g.y <= 1u && g.z <= 1u && given.x <= SPLIT * PART) {
             g.x = given.x;
         }
         // x * y fits 32 bits; the whole count may not.
@@ -197,7 +205,7 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         // not filled (all ones): empty, and not counted as asked either.
         // As 65,535 groups, its meshlets would read through the garbage
         // beside it, past every buffer.
-        if (g.x > 65535u) {
+        if (g.x > PART) {
             g = uint3(0, 0, 0);
         }
         asked = g.x;
@@ -321,11 +329,12 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         }
         if (split) {
             for (uint part = 0; part < SPLIT; part++) {
-                uint before = part * 65535u;
-                uint x = groups.x > before ? min(groups.x - before, 65535u) : 0u;
-                dst_args[dst_at + part * 3u] = x;
-                dst_args[dst_at + part * 3u + 1u] = groups.y;
-                dst_args[dst_at + part * 3u + 2u] = groups.z;
+                uint before = part * PART;
+                uint x = groups.x > before ? min(groups.x - before, PART) : 0u;
+                uint at = dst_at + part * PART_WORDS;
+                dst_args[at] = x;
+                dst_args[at + 1u] = groups.y;
+                dst_args[at + 2u] = groups.z;
             }
             return;
         }
@@ -375,7 +384,7 @@ fn make() -> windows::core::Result<Clamp> {
 }
 
 fn make_for(device: &ID3D12Device) -> windows::core::Result<Clamp> {
-    make_from(device, SOURCE)
+    make_from(device, &clamp_source(SPLIT))
 }
 
 /// The clamp compiled from `source`.
@@ -470,25 +479,17 @@ fn validate_layout(
     (bytes <= u64::from(u32::MAX)).then_some(bytes)
 }
 
-/// The parts [`bound_split`] makes of a dispatch, the most groups of each,
-/// and the bytes between them.
-pub(crate) const SPLIT: u32 = 2;
-pub(crate) const PART: u32 = 65_535;
-pub(crate) const PART_BYTES: u64 = 12;
+pub(crate) const BUDGET: u32 = 1 << 27;
 
-/// Records, in `list`, the non-destructive clamp of the record at `src` of
-/// one dispatch that a program with a group base runs
-/// (`larp_shader::emit::USER_GROUP_BASE`), one of [`OVER`], into a
-/// device-local scratch buffer ([`record_clamp_at`]): [`SPLIT`]
-/// records follow each
-/// other in the scratch buffer, of which the first has the first [`PART`]
-/// groups in x and the next the ones after (empty if there are none). The
-/// console runs 115,200 groups in one dispatch (the title's final
-/// gather of indirect light: 8 for each 16x16 tile of 2560x1440); clamped
-/// to what the host runs, the tiles at the bottom of the screen kept what
-/// they showed before. The scratch buffer, and where in it the records are.
+/// FinalGather needs up to eight groups per 16x16 tile; four parts cover 32,767 tiles.
+pub(crate) const SPLIT: u32 = 4;
+pub(crate) const PART: u32 = D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
+pub(crate) const PART_BYTES: u64 = size_of::<D3D12_DISPATCH_ARGUMENTS>() as u64;
+
+/// Records, in `list`, the non-destructive clamp of the record at `src` into `SPLIT`
+/// consecutive dispatch-argument records in a device-local scratch buffer.
 pub(crate) fn bound_split(list: &HostList, src: (&ID3D12Resource, u64)) -> Option<(ID3D12Resource, u64)> {
-    let spec = (2, 12, 1);
+    let spec = (2, PART_BYTES as u32, 1);
     validate_layout(spec, src.1, None)?;
     let (c, budget) = (clamp()?, list.budget()?);
     let bytes = u64::from(SPLIT) * PART_BYTES;
@@ -883,11 +884,12 @@ mod tests {
     fn indirect_clamp_source_compiles_with_rect_expand() {
         let mut code: Option<ID3DBlob> = None;
         let mut errors: Option<ID3DBlob> = None;
+        let src = clamp_source(SPLIT);
         // SAFETY: static HLSL source and entry strings live through the call.
         let res = unsafe {
             D3DCompile(
-                SOURCE.as_ptr().cast(),
-                SOURCE.len(),
+                src.as_ptr().cast(),
+                src.len(),
                 s!("clamp"),
                 None,
                 None,

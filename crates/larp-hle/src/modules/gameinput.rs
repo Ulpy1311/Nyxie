@@ -380,16 +380,70 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
     }
 }
 
-/// The performance panel's key, F9 (`larp_gpu::overlay::perf`): each
-/// press shows or hides the panel. The title is not given the key.
-fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
-    const F9: u8 = 0x78;
-    static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let held = keys.iter().any(|k| k.virtual_key == F9);
-    if HELD.swap(held, Ordering::Relaxed) != held && held {
-        larp_gpu::overlay::perf::toggle();
+fn parse_hotkey_vk(spec: &str) -> Option<u8> {
+    let s = spec.trim();
+    if s.is_empty() || matches!(s.to_ascii_lowercase().as_str(), "off" | "none" | "disabled") {
+        return None;
     }
-    keys.retain(|k| k.virtual_key != F9);
+    if let Some(rest) = s.strip_prefix(['f', 'F'])
+        && let Ok(n) = rest.parse::<u8>()
+        && (1..=12).contains(&n)
+    {
+        return Some(0x6F + n);
+    }
+    match s.to_ascii_lowercase().as_str() {
+        "insert" | "ins" => Some(0x2D),
+        "delete" | "del" => Some(0x2E),
+        "home" => Some(0x24),
+        "end" => Some(0x23),
+        "pageup" | "pgup" => Some(0x21),
+        "pagedown" | "pgdn" => Some(0x22),
+        "pause" => Some(0x13),
+        "scrolllock" | "scrlk" => Some(0x91),
+        "tilde" | "grave" | "`" | "~" => Some(0xC0),
+        _ => {
+            let clean = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"));
+            clean.and_then(|h| u8::from_str_radix(h, 16).ok())
+        }
+    }
+}
+
+fn configured_perf_keys() -> (Option<u8>, Option<u8>) {
+    static KEYS: std::sync::OnceLock<(Option<u8>, Option<u8>)> = std::sync::OnceLock::new();
+    *KEYS.get_or_init(|| {
+        let main = match std::env::var("LARP_PERF_KEY") {
+            Ok(v) => parse_hotkey_vk(&v),
+            Err(_) => Some(0x78), // F9
+        };
+        let adv = std::env::var("LARP_PERF_ADV_KEY")
+            .ok()
+            .and_then(|v| parse_hotkey_vk(&v))
+            .filter(|&k| Some(k) != main);
+        (main, adv)
+    })
+}
+
+/// The performance panel's hotkeys (`LARP_PERF_KEY`, default F9, and optional
+/// `LARP_PERF_ADV_KEY` for direct Advanced toggle): handled cleanly without
+/// forwarding the keystroke to the title.
+fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
+    let (main_vk, adv_vk) = configured_perf_keys();
+    static HELD: [std::sync::atomic::AtomicBool; 2] =
+        [std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicBool::new(false)];
+    if let Some(vk) = main_vk {
+        let held = keys.iter().any(|k| k.virtual_key == vk);
+        if HELD[0].swap(held, Ordering::Relaxed) != held && held {
+            larp_gpu::overlay::perf::toggle();
+        }
+        keys.retain(|k| k.virtual_key != vk);
+    }
+    if let Some(vk) = adv_vk {
+        let held = keys.iter().any(|k| k.virtual_key == vk);
+        if HELD[1].swap(held, Ordering::Relaxed) != held && held {
+            larp_gpu::overlay::perf::toggle_advanced();
+        }
+        keys.retain(|k| k.virtual_key != vk);
+    }
     keys
 }
 
@@ -505,6 +559,17 @@ fn native_hid_respects_remappers_and_sdl_playstation_devices() {
     assert!(use_native_hid(Mode::Both, &pads, &ps_slots));
     ps_slots[PADS - 1] = true;
     assert!(!use_native_hid(Mode::Both, &pads, &ps_slots));
+}
+
+#[test]
+fn parse_hotkey_vk_parses_function_and_named_keys() {
+    assert_eq!(parse_hotkey_vk("F9"), Some(0x78));
+    assert_eq!(parse_hotkey_vk("f12"), Some(0x7B));
+    assert_eq!(parse_hotkey_vk("F1"), Some(0x70));
+    assert_eq!(parse_hotkey_vk("Insert"), Some(0x2D));
+    assert_eq!(parse_hotkey_vk("Pause"), Some(0x13));
+    assert_eq!(parse_hotkey_vk("off"), None);
+    assert_eq!(parse_hotkey_vk(""), None);
 }
 
 #[repr(C)]
@@ -854,6 +919,8 @@ impl Hub {
             HOST_PAD_USED.store(true, Ordering::Relaxed);
         } else if any_xbox_pressed {
             note_input(LastInput::Pad);
+            menumouse::on_pad_activity();
+            HOST_PAD_USED.store(true, Ordering::Relaxed);
         }
         stats::host_pads(&pads, now());
         #[cfg(feature = "diagnostics")]

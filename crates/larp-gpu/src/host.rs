@@ -1732,17 +1732,127 @@ pub(crate) fn host() -> Option<&'static Host> {
     .as_ref()
 }
 
+static HOST_AMD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn is_amd() -> bool {
+    HOST_AMD.load(Ordering::Relaxed)
+}
+
+fn hardware_adapter(desc: &DXGI_ADAPTER_DESC1) -> bool {
+    desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0
+        && (desc.VendorId, desc.DeviceId) != (0x1414, 0x8c)
+}
+
+fn prefer_discrete<T>(usable: impl IntoIterator<Item = (T, bool)>) -> Option<T> {
+    let mut uma = None;
+    for (candidate, integrated) in usable {
+        if !integrated {
+            return Some(candidate);
+        }
+        uma.get_or_insert(candidate);
+    }
+    uma
+}
+
+fn checked_device(adapter: &IDXGIAdapter1, vendor: u32) -> windows::core::Result<(ID3D12Device, bool)> {
+    if vendor == 0x10de {
+        static PREPARE: std::sync::Once = std::sync::Once::new();
+        PREPARE.call_once(|| {
+            crate::streamline::load_mfg_unlocker();
+            crate::streamline::load_dlss_int8();
+            #[cfg(feature = "aftermath")]
+            crate::aftermath::enable();
+            crate::nvprofile::apply();
+        });
+    }
+    // SAFETY: valid hardware adapter and feature query structs sized to their definitions.
+    unsafe {
+        let mut device: Option<ID3D12Device> = None;
+        D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+        let device = device.ok_or_else(windows::core::Error::empty)?;
+        let mut sm = D3D12_FEATURE_DATA_SHADER_MODEL {
+            HighestShaderModel: D3D_SHADER_MODEL_6_6,
+        };
+        device.CheckFeatureSupport(
+            D3D12_FEATURE_SHADER_MODEL,
+            (&raw mut sm).cast(),
+            size_of_val(&sm) as u32,
+        )?;
+        if sm.HighestShaderModel.0 < D3D_SHADER_MODEL_6_6.0 {
+            return Err(windows::core::Error::new(
+                DXGI_ERROR_UNSUPPORTED,
+                "host device requires Shader Model 6.6",
+            ));
+        }
+        enhanced_barriers(&device)?;
+        let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
+        let integrated = device
+            .CheckFeatureSupport(
+                D3D12_FEATURE_ARCHITECTURE1,
+                (&raw mut arch).cast(),
+                size_of_val(&arch) as u32,
+            )
+            .is_ok()
+            && arch.UMA.as_bool();
+        Ok((device, integrated))
+    }
+}
+
+fn select_device() -> windows::core::Result<(ID3D12Device, IDXGIAdapter1, DXGI_ADAPTER_DESC1)> {
+    // SAFETY: DXGI factory enumerates valid local hardware adapters for the call.
+    let factory = unsafe { CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))? };
+    let preferred = factory.cast::<IDXGIFactory6>().ok();
+    let enumerate = |high: bool| {
+        (0..)
+            .map_while(|index| unsafe {
+                if let Some(f) = preferred.as_ref().filter(|_| high) {
+                    f.EnumAdapterByGpuPreference::<IDXGIAdapter1>(
+                        index,
+                        DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                    )
+                    .ok()
+                } else {
+                    factory.EnumAdapters1(index).ok()
+                }
+            })
+            .filter_map(|adapter| {
+                // SAFETY: live adapter returned by enumeration above.
+                let desc = unsafe { adapter.GetDesc1() }.ok()?;
+                hardware_adapter(&desc).then_some((adapter, desc))
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut adapters = if preferred.is_some() { enumerate(true) } else { Vec::new() };
+    if adapters.is_empty() {
+        adapters = enumerate(false);
+        adapters.sort_by_key(|(_, desc)| std::cmp::Reverse(desc.DedicatedVideoMemory));
+    }
+    let mut last_error = None;
+    let usable = adapters.into_iter().filter_map(|(adapter, desc)| {
+        match checked_device(&adapter, desc.VendorId) {
+            Ok((device, integrated)) => Some(((device, adapter, desc), integrated)),
+            Err(error) => {
+                tracing::warn!(
+                    vendor = desc.VendorId,
+                    device = desc.DeviceId,
+                    %error,
+                    "host device: skipping unsupported adapter"
+                );
+                last_error = Some(error);
+                None
+            }
+        }
+    });
+    prefer_discrete(usable).ok_or_else(|| {
+        last_error.unwrap_or_else(|| windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, "no D3D12 hardware adapter"))
+    })
+}
+
 fn create() -> windows::core::Result<Host> {
     // Before the device: vkd3d-proton reads its options when it is made.
     crate::pipeline::prepare_host();
     // And PIX's capture libraries hook its making.
     crate::pix::load();
-    // And NVIDIA's Aftermath takes no device made before it was enabled.
-    #[cfg(feature = "aftermath")]
-    crate::aftermath::enable();
-    // And NVIDIA's driver applies this program's profile to the process,
-    // which has the shader heap setting from here on.
-    crate::nvprofile::apply();
     // SAFETY: plain D3D12 object creation with valid descriptions.
     unsafe {
         // The debug layer under its switch, in every build: a fault that
@@ -1783,16 +1893,32 @@ fn create() -> windows::core::Result<Host> {
                 dred.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
             }
         }
-        let mut device: Option<ID3D12Device> = None;
-        D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
-        let device = device.ok_or_else(windows::core::Error::empty)?;
+        let (device, selected, desc) = select_device()?;
+        let nvidia = desc.VendorId == 0x10de;
+        let amd = desc.VendorId == 0x1002;
+        larp_shader::emit::set_host_nvidia(nvidia);
+        HOST_AMD.store(amd, Ordering::Relaxed);
+        let name_u16 = String::from_utf16_lossy(&desc.Description);
+        tracing::info!(
+            name = name_u16.trim_end_matches('\0'),
+            vendor = format_args!("{:#06x}", desc.VendorId),
+            device = format_args!("{:#06x}", desc.DeviceId),
+            vram_mib = desc.DedicatedVideoMemory >> 20,
+            "host device: selected hardware adapter"
+        );
         // Before any swap chain is made (skip Streamline if Intel XeSS FG is requested).
-        if !crate::xefg::on() {
+        if nvidia && !crate::xefg::on() {
             crate::streamline::init(&device);
         }
+        if amd {
+            crate::antilag2::init(&device);
+        } else if desc.VendorId == 0x8086 {
+            crate::xell::init(&device, desc.VendorId);
+        }
         #[cfg(feature = "aftermath")]
-        crate::aftermath::initialize(&device);
-        enhanced_barriers(&device)?;
+        if nvidia {
+            crate::aftermath::initialize(&device);
+        }
         // The runtime's background work (the driver compiling shaders again
         // on the "D3D Background Thread"s, for minutes after pipelines were
         // made or loaded) is left as it is: while those threads ran, the
@@ -1809,6 +1935,27 @@ fn create() -> windows::core::Result<Host> {
             tracing::info!(min = o1.WaveLaneCountMin, max = o1.WaveLaneCountMax, "host device: wave lanes");
             larp_shader::emit::set_host_max_wave(o1.WaveLaneCountMax);
         }
+        let mut o5 = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
+        let rt_tier = if device
+            .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, (&raw mut o5).cast(), size_of_val(&o5) as u32)
+            .is_ok()
+        {
+            match o5.RaytracingTier {
+                D3D12_RAYTRACING_TIER_1_1 => "DXR 1.1",
+                t if t.0 >= 12 => "DXR 1.2",
+                D3D12_RAYTRACING_TIER_1_0 => "DXR 1.0",
+                _ => "None",
+            }
+        } else {
+            "None"
+        };
+        crate::sys_telemetry::set_adapter_meta(
+            name_u16.trim_end_matches('\0'),
+            desc.VendorId,
+            desc.DeviceId,
+            desc.DedicatedVideoMemory as u64,
+            rt_tier,
+        );
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
@@ -1831,14 +1978,7 @@ fn create() -> windows::core::Result<Host> {
         let event = CreateEventW(None, false, false, None)?;
         let rtv_size = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
         let dsv_size = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
-        let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
-            .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
-            .ok();
-        let nvidia = adapter
-            .as_ref()
-            .and_then(|a| a.GetDesc1().ok())
-            .is_some_and(|d| d.VendorId == 0x10de);
-        larp_shader::emit::set_host_nvidia(nvidia);
+        let adapter = selected.cast::<IDXGIAdapter3>().ok();
         if nvidia && larp_shader::emit::host_float_bits() != 0 {
             tracing::info!(
                 bits = larp_shader::emit::host_float_bits(),
@@ -14042,6 +14182,16 @@ pub(crate) fn vsync_requested() -> bool {
     })
 }
 
+pub(crate) fn sync_mode_short() -> &'static str {
+    if vsync_requested() {
+        "VSync"
+    } else if TEARING.load(Ordering::Relaxed) {
+        "Tearing"
+    } else {
+        "Flip"
+    }
+}
+
 /// Resolved `(sync_interval, flags)` for `IDXGISwapChain::Present`.
 /// When `LARP_VSYNC=1`, uses `Present(1, 0)` on plain/FSR/XeSS paths and on
 /// Streamline DLSS-G when `is_vsync_support_available` is supported (falling
@@ -14391,7 +14541,7 @@ impl Meter {
         crate::skinstat::line(frames);
         #[cfg(feature = "diagnostics")]
         crate::nullviews::line(frames);
-        crate::overlay::perf::second(card_clock_line(frames, ms), copy_mb);
+        crate::overlay::perf::second(card_clock_line(frames, ms), copy_mb, draws);
         crate::hostmem::second();
         crate::heaps::second();
         crate::heapfeed::line(frames);
@@ -14677,6 +14827,9 @@ impl Host {
             }
         }
         let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
+        if WINDOW_LOST.load(Ordering::Acquire) {
+            return None;
+        }
         if presenter.is_none() {
             *presenter = match self.presenter(width, height, format) {
                 Ok(p) => Some(p),
@@ -14687,14 +14840,14 @@ impl Host {
             };
         }
         let p = presenter.as_mut()?;
-        // Issue #96: if the HWND was destroyed externally (screensaver / session change / forced
-        // WM_CLOSE), stop cleanly instead of running indefinitely as a headless zombie process.
+        // Issue #96/#267: if HWND is gone, unwind through lifecycle::window_gone rather than process::exit.
         if !p.hwnd.0.is_null() {
-            // SAFETY: Win32 IsWindow accepts any HWND value safely.
+            // SAFETY: Win32 IsWindow inspects handle validity safely.
             let alive = unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(p.hwnd)).as_bool() };
             if !alive {
-                tracing::error!(hwnd = ?p.hwnd, "present: game window handle is no longer valid; exiting");
-                std::process::exit(1);
+                let hwnd = p.hwnd;
+                finish_window_loss(presenter, &WINDOW_LOST, || window_gone(hwnd));
+                return None;
             }
         }
         if (p.width, p.height, p.format) != (width, height, format) {
@@ -15091,6 +15244,96 @@ fn title_window() -> Option<HWND> {
 
 /// The window the swap chain shows the picture in; 0 before there is one.
 static SHOWN_IN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// End the run only when the presentation window (or initial visible root window) closes.
+pub fn closes_game_window(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize) -> bool {
+    is_close_message(message, wparam)
+        && close_target(hwnd as usize, SHOWN_IN.load(Ordering::Acquire), || {
+            let window = HWND(hwnd);
+            // SAFETY: Win32 inspects window properties without dereferencing user pointers.
+            unsafe { IsWindowVisible(window).as_bool() && GetAncestor(window, GA_ROOTOWNER) == window }
+        })
+}
+
+fn is_close_message(message: u32, wparam: usize) -> bool {
+    message == WM_CLOSE || (message == WM_SYSCOMMAND && wparam & 0xfff0 == SC_CLOSE as usize)
+}
+
+fn close_target(hwnd: usize, shown: usize, visible_root: impl FnOnce() -> bool) -> bool {
+    hwnd != 0 && (hwnd == shown || (shown == 0 && visible_root()))
+}
+
+static WINDOW_LOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn finish_window_loss<T>(
+    presenter: std::sync::MutexGuard<'_, T>,
+    lost: &std::sync::atomic::AtomicBool,
+    end: impl FnOnce(),
+) {
+    let first = !lost.swap(true, Ordering::AcqRel);
+    drop(presenter);
+    if first {
+        end();
+    }
+}
+
+#[cfg(test)]
+mod window_close_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_presentation_window_ends_the_run() {
+        assert!(close_target(5, 5, || unreachable!()));
+        assert!(!close_target(4, 5, || unreachable!()));
+        assert!(!close_target(0, 0, || unreachable!()));
+        assert!(close_target(5, 0, || true));
+        assert!(!close_target(4, 0, || false));
+    }
+
+    #[test]
+    fn window_loss_ends_once_outside_the_presenter_lock() {
+        let presenter = Mutex::new(());
+        let lost = std::sync::atomic::AtomicBool::new(false);
+        let mut calls = 0;
+        for _ in 0..2 {
+            finish_window_loss(presenter.lock().unwrap(), &lost, || {
+                assert!(presenter.try_lock().is_ok());
+                assert!(lost.load(Ordering::Acquire));
+                calls += 1;
+            });
+        }
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn direct_and_user_close_messages_agree() {
+        assert!(is_close_message(WM_CLOSE, 0));
+        assert!(is_close_message(WM_SYSCOMMAND, SC_CLOSE as usize));
+        assert!(is_close_message(WM_SYSCOMMAND, SC_CLOSE as usize | 3));
+        assert!(!is_close_message(WM_SYSCOMMAND, SC_KEYMENU as usize));
+        assert!(!is_close_message(WM_KEYDOWN, SC_CLOSE as usize));
+        assert!(!is_close_message(WM_NCDESTROY, 0));
+    }
+}
+
+static ON_WINDOW_GONE: OnceLock<fn()> = OnceLock::new();
+
+pub fn on_window_gone(end: fn()) {
+    let _ = ON_WINDOW_GONE.set(end);
+}
+
+fn window_gone(hwnd: HWND) {
+    tracing::error!(?hwnd, "present: game window handle is no longer valid; ending the title");
+    match ON_WINDOW_GONE.get() {
+        Some(end) => end(),
+        None => {
+            crate::pipeline::save_pipeline_cache();
+            use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+            // SAFETY: terminates this process directly without running CRT DLL teardown under FG threads.
+            let _ = unsafe { TerminateProcess(GetCurrentProcess(), 1) };
+        }
+    }
+}
 
 /// The DPI of the monitor the picture's window is on, and the height of the
 /// window's client area in that monitor's pixels: for the size of what the
@@ -15825,6 +16068,12 @@ extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if closes_game_window(hwnd.0, message, wparam.0)
+        && let Some(end) = ON_WINDOW_GONE.get()
+    {
+        end();
+        return LRESULT(0);
+    }
     if alt_enter(hwnd.0, message, wparam.0, lparam.0) {
         return LRESULT(0);
     }

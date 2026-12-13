@@ -268,7 +268,12 @@ fn main() -> Result<()> {
             // Mods load before the title is mapped and started, as LarpCity's do.
             if execute {
                 mods::start_ultrawide(exe.parent());
-                mods::load_mods();
+                let loaded_mods = mods::load_mods();
+                larp_hle::modules::audio::apply_host_volume();
+                larp_gpu::sys_telemetry::set_runtime_meta(
+                    loaded_mods,
+                    larp_hle::modules::audio::summary_short(),
+                );
             }
             run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args)
         }

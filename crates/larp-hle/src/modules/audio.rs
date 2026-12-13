@@ -1318,6 +1318,106 @@ pub extern "system" fn AcpHalCreate(out: *mut *mut Acp) -> HRESULT {
     S_OK
 }
 
+pub fn summary_short() -> String {
+    let muted = std::env::var("LARP_AUDIO_MUTE")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
+    if muted {
+        return "Muted".into();
+    }
+    let dec = match std::env::var("LARP_OPUS").unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+        "0" | "pure" | "opus-pure" => "pure",
+        _ => "libopus",
+    };
+    let vol = std::env::var("LARP_MASTER_VOLUME")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .map_or(100, |v| v.min(100));
+    let ms = tuning().lead_ms;
+    if vol < 100 {
+        format!("{dec} {ms}ms {vol}%")
+    } else {
+        format!("{dec} {ms}ms")
+    }
+}
+
+/// Applies `LARP_MASTER_VOLUME` (`0..=100`) and `LARP_AUDIO_MUTE` (`1`/`on`/`true`) to
+/// all WASAPI audio sessions belonging to this process via `ISimpleAudioVolume`.
+pub fn apply_host_volume() {
+    let muted = std::env::var("LARP_AUDIO_MUTE")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
+    let vol_pct = std::env::var("LARP_MASTER_VOLUME")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .map_or(100, |v| v.min(100));
+    if vol_pct == 100 && !muted {
+        return;
+    }
+    let level = (vol_pct as f32 / 100.0).clamp(0.0, 1.0);
+    #[cfg(windows)]
+    {
+        static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if STARTED.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("larp-audio-volume".into())
+            .spawn(move || {
+                use windows::Win32::Media::Audio::{
+                    IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
+                    ISimpleAudioVolume, MMDeviceEnumerator, eMultimedia, eRender,
+                };
+                use windows::Win32::System::Com::{
+                    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+                };
+                use windows::core::Interface;
+
+                // SAFETY: initializes COM on our dedicated helper thread.
+                if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
+                    return;
+                }
+                let me = std::process::id();
+                let mut settled = 0u32;
+                loop {
+                    let applied = (|| -> windows::core::Result<bool> {
+                        // SAFETY: COM calls on valid thread apartment with non-null out interfaces.
+                        unsafe {
+                            let enumerator: IMMDeviceEnumerator =
+                                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+                            let device = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
+                            let mgr: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
+                            let list = mgr.GetSessionEnumerator()?;
+                            let count = list.GetCount()?;
+                            let mut any = false;
+                            for i in 0..count {
+                                let Ok(ctl) = list.GetSession(i) else { continue };
+                                let Ok(ctl2) = ctl.cast::<IAudioSessionControl2>() else { continue };
+                                if ctl2.GetProcessId().ok() == Some(me)
+                                    && let Ok(vol) = ctl2.cast::<ISimpleAudioVolume>()
+                                {
+                                    let _ = vol.SetMasterVolume(level, std::ptr::null());
+                                    let _ = vol.SetMute(muted, std::ptr::null());
+                                    any = true;
+                                }
+                            }
+                            Ok(any)
+                        }
+                    })()
+                    .unwrap_or(false);
+                    if applied {
+                        settled = settled.saturating_add(1);
+                    }
+                    std::thread::sleep(if settled >= 4 {
+                        Duration::from_secs(2)
+                    } else {
+                        Duration::from_millis(650)
+                    });
+                }
+            });
+    }
+}
+
 pub(crate) fn module() -> HleModule {
     HleModule {
         name: "audio",

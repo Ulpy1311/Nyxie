@@ -478,6 +478,7 @@ pub(crate) struct Dispatch {
     pub exposure: This,
     pub responsive: This,
     pub output: This,
+    pub output_override: Option<*mut c_void>,
     pub jitter: [f32; 2],
     pub vectors_scale: [f32; 2],
     pub render: [u32; 2],
@@ -526,9 +527,18 @@ pub(crate) fn dispatch(
         crate::dlss::input_resource(list, d.color),
         crate::dlss::input_resource(list, d.depth),
         crate::dlss::input_resource(list, d.vectors),
-        crate::dlss::output_resource(list, d.output),
     );
-    let (Some(color), Some(depth), Some(vectors), Some(output)) = found else {
+    let output_raw = match d.output_override {
+        Some(ptr) => ptr,
+        None => match crate::dlss::output_resource(list, d.output) {
+            Some(res) => res.as_raw(),
+            None => {
+                SKIPPED.fetch_add(1, Relaxed);
+                return Err(());
+            }
+        },
+    };
+    let (Some(color), Some(depth), Some(vectors)) = found else {
         SKIPPED.fetch_add(1, Relaxed);
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
@@ -536,7 +546,6 @@ pub(crate) fn dispatch(
                 colour = found.0.is_some(),
                 depth = found.1.is_some(),
                 motion_vectors = found.2.is_some(),
-                output = found.3.is_some(),
                 "XeSS: a dispatch recorded nothing; a resource the title named has no host copy (false), and the \
                  output keeps what it had (said once; counted)"
             );
@@ -678,7 +687,7 @@ pub(crate) fn dispatch(
         } else {
             std::ptr::null_mut()
         },
-        output: output.as_raw(),
+        output: output_raw,
         jitter,
         exposure: 1.0,
         reset_history: u32::from(d.reset || !s.evaluated),

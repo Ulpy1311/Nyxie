@@ -1,0 +1,91 @@
+import type { CacheTelemetry, Definition, Hardware, Package, SetupCheck } from '../types'
+
+// Used solely outside Tauri IPC (for static Vite layout inspection)
+export const PREVIEW_HARDWARE: Hardware = {
+  gpu: 'NVIDIA GeForce RTX 3060',
+  vendorId: 0x10de,
+  deviceId: 0x2504,
+  vramBytes: 12 * 1024 ** 3,
+  totalRamBytes: 32 * 1024 ** 3,
+  cpuName: '12th Gen Intel Core i5-12400F',
+  logicalCores: 12,
+  physicalCores: 6,
+  pCores: 0,
+  eCores: 0,
+  l1CacheKb: 480,
+  l2CacheKb: 7680,
+  l3CacheKb: 18432,
+  gpuVendor: 'nvidia',
+  gpuArch: 'Ampere (RTX 30)',
+  gpuTier: 2,
+  amdRdnaGen: null,
+  intelArcGen: null,
+  supportsDxr: true,
+  supportsDlss: true,
+  supportsNativeDlssFg: false,
+  supportsAntilag2: false,
+  supportsXell: false,
+  os: 'Windows 11 10.0.26200',
+  nvidiaDriver: '572.42',
+  monitorWidth: 2560,
+  monitorHeight: 1440,
+  monitorHz: 144,
+  rtxGen: 30,
+}
+
+export const PREVIEW_CACHE: CacheTelemetry = {
+  shaderBlobsCount: 52418,
+  createdShadersBytes: 492 * 1024 ** 2,
+  createdPipelinesBytes: 72 * 1024 ** 2,
+  drawnPipelinesCount: 16420,
+  dstorageBytes: 0,
+  shaderReplacePacks: 163,
+}
+
+export const PREVIEW_PACKAGES: Package[] = [
+  { id: 'd3d12', title: 'Direct3D 12 Agility SDK 1.621.0', detail: 'Microsoft Direct3D 12 runtime.', folder: 'D3D12', status: 'Verified', missing: [], mismatched: [] },
+  { id: 'sdl3', title: 'SDL3 3.4.22', detail: 'Window management and controller input.', folder: 'bin\\sdl', status: 'Verified', missing: [], mismatched: [] },
+  { id: 'dlss', title: 'NVIDIA DLSS 310.9.16', detail: 'DLSS Super Resolution for GeForce RTX.', folder: 'bin\\dlss', status: 'Verified', missing: [], mismatched: [] },
+  { id: 'dlssrr', title: 'NVIDIA DLSS Ray Reconstruction', detail: 'AI denoiser for DXR lighting and reflections.', folder: 'bin\\dlss', status: 'Verified', missing: [], mismatched: [] },
+  { id: 'int8', title: 'DLSS INT8 Accelerator', detail: 'INT8 transformer acceleration on RTX 20/30.', folder: 'bin\\dlss-int8', status: 'Verified', missing: [], mismatched: [] },
+  { id: 'fsr', title: 'AMD FidelityFX 2.4.0', detail: 'FSR upscaling and frame generation.', folder: 'bin\\fsr', status: 'Verified', missing: [], mismatched: [] },
+  { id: 'xess', title: 'Intel XeSS 3.0.2', detail: 'XeSS upscaling and XeFG frame generation.', folder: 'bin\\xess', status: 'Verified', missing: [], mismatched: [] },
+  { id: 'sl', title: 'NVIDIA Streamline 2.14.16', detail: 'Streamline DLSS-G and Reflex host.', folder: 'bin\\streamline', status: 'Verified', missing: [], mismatched: [] },
+  { id: 'mfg', title: 'MFG Unlocker Bridge', detail: 'Unlocks Streamline DLSS Frame Generation on RTX 20/30/40.', folder: 'bin\\mfg', status: 'Verified', missing: [], mismatched: [] },
+]
+
+export const PREVIEW_CHECKS: SetupCheck[] = [
+  { id: 'gpu', title: 'Graphics card', status: 'ok', detail: 'NVIDIA GeForce RTX 3060 / 12.0 GB VRAM', fix: null, admin: false, reboot: false },
+  { id: 'driver', title: 'NVIDIA driver', status: 'ok', detail: '572.42 / Agility SDK 1.621.0 verified', fix: null, admin: false, reboot: false },
+  { id: 'page', title: 'Windows pagefile', status: 'ok', detail: 'Configured alongside 32 GB RAM', fix: null, admin: false, reboot: false },
+  { id: 'heap', title: 'NVIDIA shader cache profile', status: 'ok', detail: 'Driver shader heap raised for nyxie.exe', fix: null, admin: false, reboot: false },
+  { id: 'devmode', title: 'Windows Developer Mode', status: 'warn', detail: 'Recommended for D3D12 shader stability', fix: 'Enable Developer Mode', admin: true, reboot: false },
+]
+
+export const PREVIEW_DEFINITIONS: Definition[] = [
+  { key: 'resolution', label: 'Display resolution', description: 'Output resolution passed to swap-chain presenter.', choices: ['7680x4320', '5120x2160', '5120x1440', '3840x2400', '3840x2160', '3440x1440', '2560x1600', '2560x1440', '1920x1200', '1920x1080', '1280x720'], defaultDetail: null, advanced: false, launchOnly: false },
+  { key: 'display_mode', label: 'Display mode', description: 'Press Alt+Enter to toggle borderless fullscreen or windowed.', choices: ['borderless', 'fullscreen', 'windowed'], defaultDetail: null, advanced: false, launchOnly: false },
+  { key: 'hdr', label: 'HDR10', description: 'Enable HDR in Windows display settings first.', choices: ['off', 'on'], defaultDetail: null, advanced: false, launchOnly: false },
+  { key: 'frame_rate', label: 'Frame-rate cap', description: 'Limits rendered FPS for steady motion pacing.', choices: ['20', '30', '40', '60', '120', 'unlocked'], defaultDetail: null, advanced: false, launchOnly: false },
+  { key: 'texture_detail', label: 'Texture detail', description: 'Each level down saves video memory.', choices: ['full', '1 level down', '2 levels down'], defaultDetail: null, advanced: false, launchOnly: false },
+  { key: 'draw_scale', label: 'Draw distance scale', description: 'Controls world geometry streaming range. Takes effect at once.', choices: ['70%', '85%', '90%', '100%', '125%'], defaultDetail: null, advanced: false, launchOnly: false },
+  { key: 'crowd_density', label: 'Crowd density', description: 'Pedestrian density across city districts.', choices: ['50%', '65%', '85%', '100%'], defaultDetail: null, advanced: false, launchOnly: false },
+  { key: 'traffic_density', label: 'Traffic density', description: 'Moving and parked vehicle density.', choices: ['50%', '65%', '85%', '100%'], defaultDetail: null, advanced: false, launchOnly: false },
+  { key: 'upscaler', label: 'Upscaler', description: 'Reconstructs higher resolution via AI or spatial compute. Takes effect at once.', choices: ['off', 'dlss', 'fsr', 'xess'], defaultDetail: null, advanced: false, launchOnly: false },
+  { key: 'upscaler_mode', label: 'Internal render scale', description: 'Lower scales reduce ray-tracing overhead and VRAM load.', choices: ['native', 'ultra quality', 'quality', 'balanced', 'performance', 'ultra performance'], defaultDetail: null, advanced: false, launchOnly: false },
+  { key: 'upscaler_sharpening', label: 'Upscaler sharpening', description: 'Post-upscale sharpening strength.', choices: ['0', '0.2', '0.4', '0.6', '0.8', '1.0'], defaultDetail: null, advanced: false, launchOnly: false },
+  { key: 'upscaler_sharpener', label: 'DLSS sharpener path', description: 'Selects NIS or RCAS sharpening pass.', choices: ['rcas', 'nis', 'off'], defaultDetail: null, advanced: false, launchOnly: false },
+  { key: 'frame_generator', label: 'Frame gen backend', description: 'Choose NVIDIA DLSS-G, AMD FSR FG, or Intel XeFG.', choices: ['dlss', 'fsr', 'xess'], defaultDetail: null, advanced: false, launchOnly: false },
+  { key: 'frame_generation', label: 'Frame generation', description: 'Synthesizes intermediate frames for smoother presentation.', choices: ['off', '2x', '3x', '4x', '6x'], defaultDetail: null, advanced: false, launchOnly: false },
+  { key: 'reflex', label: 'NVIDIA Reflex', description: 'Minimizes render queue latency on NVIDIA GPUs.', choices: ['off', 'on', 'boost'], defaultDetail: null, advanced: false, launchOnly: false },
+  { key: 'anti_lag', label: 'AMD Anti-Lag 2', description: 'AMD Radeon DX12 driver latency pacing on RX 5000+ GPUs.', choices: ['off', 'on'], defaultDetail: null, advanced: false, launchOnly: false },
+  { key: 'intel_xell', label: 'Intel XeLL', description: 'Intel Xe Low Latency pacing on Intel Arc GPUs.', choices: ['off', 'on'], defaultDetail: null, advanced: false, launchOnly: false },
+  { key: 'ray_reconstruction', label: 'Ray Reconstruction', description: 'DLSS neural denoiser for DXR reflections and global illumination.', choices: ['off', 'on'], defaultDetail: null, advanced: false, launchOnly: false },
+  { key: 'depth_of_field', label: 'Depth of field', description: 'Cinematic focus blur during camera sequences.', choices: ['on', 'off'], defaultDetail: null, advanced: false, launchOnly: false },
+  { key: 'first_person', label: 'First-person view', description: 'Switches player camera perspective to first person.', choices: ['off', 'on'], defaultDetail: null, advanced: false, launchOnly: false },
+  { key: 'panel_scale', label: 'Overlay scale', description: 'Adjusts F9 HUD bitmap density.', choices: ['75%', '100%', '125%', '150%'], defaultDetail: null, advanced: false, launchOnly: false },
+  { key: 'rt_gi_quality', label: 'RT global illumination', description: 'DXR diffuse bounce quality tier. Renderer reset.', choices: ['low', 'medium', 'high', 'ultra'], defaultDetail: null, advanced: true, launchOnly: false },
+  { key: 'rt_reflections_quality', label: 'RT reflection quality', description: 'DXR specular ray quality tier. Renderer reset.', choices: ['low', 'medium', 'high', 'ultra'], defaultDetail: null, advanced: true, launchOnly: false },
+  { key: 'rt_shadows_quality', label: 'RT shadow quality', description: 'Ray-traced sun and local shadow precision.', choices: ['low', 'medium', 'high', 'ultra'], defaultDetail: null, advanced: true, launchOnly: false },
+  { key: 'volumetric_clouds', label: 'Volumetric clouds', description: 'Atmospheric scattering and coastal cloud density.', choices: ['low', 'medium', 'high', 'ultra'], defaultDetail: null, advanced: true, launchOnly: false },
+]

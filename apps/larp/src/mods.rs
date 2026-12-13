@@ -184,11 +184,11 @@ fn unlisted_resolution() -> Option<(u32, u32)> {
 }
 
 /// Loads the `.dll` and `.asi` mods ([`mod_dirs`], [`load_folders`]), unless
-/// `LARP_NO_MODS=1`.
-pub fn load_mods() {
+/// `LARP_NO_MODS=1`. Returns the count of loaded or host-delegated mods.
+pub fn load_mods() -> usize {
     if std::env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1") {
         tracing::info!("mods: off (LARP_NO_MODS=1)");
-        return;
+        return 0;
     }
     let folders: Vec<Vec<PathBuf>> = mod_dirs()
         .iter()
@@ -201,8 +201,10 @@ pub fn load_mods() {
                 .collect()
         })
         .collect();
+    let mut loaded = 0usize;
     load_folders(folders, load_library, |event| match event {
         ModEvent::Loaded(dll) => {
+            loaded += 1;
             let name = file_stem(&dll);
             tracing::info!(mod_name = %name, path = %dll.display(), "mod loaded");
             eprintln!("Mod {name} loaded ({}).", dll.display());
@@ -213,12 +215,14 @@ pub fn load_mods() {
             eprintln!("Mod {name} did not load (Windows error {code}): running without it.");
         }
         ModEvent::LeftToHost { asi, host } => {
+            loaded += 1;
             let name = file_stem(&asi);
             let host_file = host.file_name().unwrap_or_default().to_string_lossy();
             tracing::info!(mod_name = %name, path = %asi.display(), host = %host.display(), "mod left to its plugin host");
             eprintln!("Mod {name}: left to {host_file}, which loads the .asi files beside it.");
         }
     });
+    loaded
 }
 
 #[cfg(test)]

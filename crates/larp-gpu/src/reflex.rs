@@ -148,6 +148,27 @@ pub fn set(mode: Mode) {
     WANTED.store(mode as u8, Relaxed);
 }
 
+pub(crate) fn overlay_summary() -> &'static str {
+    if crate::xefg::on() && !reflex_with_xefg() {
+        return "XeLL";
+    }
+    let al = crate::antilag2::overlay_summary();
+    if !al.is_empty() {
+        return al;
+    }
+    let xl = crate::xell::overlay_summary();
+    if !xl.is_empty() {
+        return xl;
+    }
+    match WANTED.load(Relaxed) {
+        1 if ACTIVE.load(Relaxed) || crate::streamline::active() => "Reflex On",
+        2 if ACTIVE.load(Relaxed) || crate::streamline::active() => "Reflex Boost",
+        1 => "Reflex On (Wait)",
+        2 => "Reflex Boost (Wait)",
+        _ => "Off",
+    }
+}
+
 /// For the settings menu: how the mode stands now.
 pub fn status() -> String {
     let wanted = WANTED.load(Relaxed);
@@ -344,6 +365,9 @@ pub(crate) fn interface() -> Result<Query, String> {
 
 fn load() -> Result<Api, String> {
     let host = crate::host::host().ok_or("no host device")?;
+    if !larp_shader::emit::host_nvidia() {
+        return Err("Reflex requires an NVIDIA adapter".to_owned());
+    }
     let query = interface()?;
     let find = |id: u32, name: &str| {
         // SAFETY: NVAPI's export ([`Query`]).
@@ -435,6 +459,8 @@ fn mark(api: Backend, frame: u64, kind: Kind) {
 /// The title's update thread is about to run a game tick: the driver's
 /// sleep, then the simulation of a new frame begins.
 pub fn tick_begin() {
+    crate::antilag2::tick_begin(0);
+    crate::xell::tick_begin();
     let Some(api) = api() else { return };
     // Numbered first: Streamline's sleep is for the frame about to begin.
     let frame = number();
@@ -461,6 +487,7 @@ pub fn tick_begin() {
 
 /// The game tick [`tick_begin`] opened has returned.
 pub fn tick_end() {
+    crate::xell::tick_end();
     let frame = TICK.swap(0, Relaxed);
     if frame != 0
         && let Some(api) = api()
@@ -518,7 +545,13 @@ pub(crate) fn submit_begin() {
 
 /// The title presents: the frame its submission ends and its present
 /// begins with, for [`present_end`]; 0 without the mode.
+static XELL_PRESENTING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 pub(crate) fn present_begin() -> u64 {
+    let xid = crate::xell::present_begin();
+    if xid != 0 {
+        XELL_PRESENTING.store(xid, Relaxed);
+    }
     let Some(api) = api() else { return 0 };
     let (frame, ticked) = submitting().current.take().unwrap_or_else(|| (number(), false));
     if ticked { &OF_A_TICK } else { &OF_THEIR_OWN }.fetch_add(1, Relaxed);
@@ -530,6 +563,10 @@ pub(crate) fn present_begin() -> u64 {
 
 /// The present [`present_begin`] opened has been made.
 pub(crate) fn present_end(frame: u64) {
+    let xid = XELL_PRESENTING.swap(0, Relaxed);
+    if xid != 0 {
+        crate::xell::present_end(xid);
+    }
     PRESENTING.store(0, Relaxed);
     if frame != 0
         && let Some(api) = api()

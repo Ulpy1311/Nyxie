@@ -415,6 +415,11 @@ pub(crate) fn load_mfg_unlocker() {
 
 /// The MFG Unlocker's DLL is loaded ([`load_mfg_unlocker`]).
 static MFG_UNLOCKER_LOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static DLSS_INT8_LOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn dlss_int8_active() -> bool {
+    DLSS_INT8_LOADED.load(Relaxed)
+}
 
 /// Whether the MFG Unlocker is loaded: it changes the generated-frame count
 /// inside DLSS-G, while Streamline still reports the card's own most (one on
@@ -523,6 +528,7 @@ pub(crate) fn load_dlss_int8() {
             let error = std::io::Error::last_os_error();
             tracing::warn!(path = %dll.display(), %error, "DLSS INT8: could not load the DLL");
         } else {
+            DLSS_INT8_LOADED.store(true, Relaxed);
             tracing::info!(path = %dll.display(), sr_mode, rr_mode, frame_generation = dlss_int8_fg(), "DLSS INT8: DLL loaded");
         }
     });
@@ -559,6 +565,17 @@ unsafe extern "C" fn log_message(kind: u32, message: *const c_char) {
         1 => tracing::warn!("Streamline: {text}"),
         _ => tracing::debug!("Streamline: {text}"),
     }
+}
+
+fn format_dlssg_unsupported(result: i32) -> String {
+    let reason = match result {
+        2 => "NVIDIA driver is too old",
+        3 => "Windows version is unsupported",
+        4 => "turn on Windows Hardware-accelerated GPU scheduling (HAGS) and restart",
+        6 | 7 => "GPU or mode unsupported (use 2x or enable MFG-Unlocker on RTX 20/30)",
+        _ => "unsupported on this system or GPU",
+    };
+    format!("DLSS FG unsupported (code {result}): {reason}")
 }
 
 fn load(device: &ID3D12Device) -> Result<Api, String> {
@@ -655,14 +672,9 @@ fn load(device: &ID3D12Device) -> Result<Api, String> {
             device_luid_size_in_bytes: size_of_val(&luid) as u32,
             vk_physical_device: std::ptr::null_mut(),
         };
-        // SAFETY: an adapter description of the SDK's layout, alive for the call.
         let result = unsafe { supported(FEATURE_DLSS_G, &adapter) };
         if result != 0 {
-            return Err(format!(
-                "DLSS frame generation is not supported here: slIsFeatureSupported result {result} (sl_result.h: 2 the \
-                 driver is too old, 3 the system is, 4 hardware-accelerated GPU scheduling is off, 6 or 7 not on this \
-                 card)"
-            ));
+            return Err(format_dlssg_unsupported(result));
         }
         // SAFETY: the host device, which lives as long as the process.
         let result = unsafe { set_device(device.as_raw()) };
@@ -962,7 +974,7 @@ pub(crate) fn stepped_down_max() -> Option<u32> {
 /// card supports), or `None` if Streamline refused even 1 generated frame.
 pub(crate) fn dlssg(on: bool, count: u32) -> Option<u32> {
     let api = api()?;
-    let requested = count.max(1);
+    let requested = count.clamp(1, 5);
     let effective = if on {
         let cap = STEPPED_DOWN_MAX.load(Relaxed);
         if cap > 0 { requested.min(cap) } else { requested }
@@ -1036,7 +1048,7 @@ pub(crate) fn dlssg_rearm(count: u32) -> Option<u32> {
     // next present retries instead of reporting a cache hit.
     GIVEN.store(0, Relaxed);
     dlssg(false, 1)?;
-    let requested = count.clamp(1, 3);
+    let requested = count.clamp(1, 5);
     let cap = STEPPED_DOWN_MAX.load(Relaxed);
     Some(if cap > 0 { requested.min(cap) } else { requested })
 }
@@ -1171,5 +1183,13 @@ mod tests {
     fn dlssg_rearm_fails_without_streamline() {
         assert!(super::api().is_none());
         assert_eq!(super::dlssg_rearm(2), None);
+    }
+
+    #[test]
+    fn dlssg_unsupported_codes_are_decoded_without_clipping() {
+        assert!(super::format_dlssg_unsupported(4).contains("HAGS"));
+        assert!(super::format_dlssg_unsupported(2).contains("driver"));
+        assert!(super::format_dlssg_unsupported(6).contains("MFG-Unlocker"));
+        assert!(super::format_dlssg_unsupported(99).contains("code 99"));
     }
 }

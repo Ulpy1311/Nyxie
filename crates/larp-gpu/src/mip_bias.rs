@@ -102,6 +102,22 @@ fn anisotropy() -> Option<u32> {
     *LEVEL.get_or_init(|| std::env::var(ANISOTROPY_SWITCH).ok().and_then(|v| parse_anisotropy(&v)))
 }
 
+pub(crate) fn overlay_summary() -> (String, Option<u32>) {
+    let m = match mode() {
+        Mode::Off => "Off".to_owned(),
+        Mode::Auto => {
+            let v = offset(Mode::Auto, render_ratio());
+            if v != 0.0 { format!("Auto ({v:+.2})") } else { "Auto".to_owned() }
+        }
+        Mode::AutoSoft => {
+            let v = offset(Mode::AutoSoft, render_ratio());
+            if v != 0.0 { format!("Soft ({v:+.2})") } else { "Soft".to_owned() }
+        }
+        Mode::Offset(v) => format!("{v:+.2}"),
+    };
+    (m, anisotropy())
+}
+
 /// Updates the render-to-display width ratio used by `LARP_MIP_BIAS=auto`
 /// and `auto-soft`. Pass `Some(render_width / display_width)` while an
 /// upscaler is active, or `None` when off.
@@ -250,16 +266,8 @@ fn stats() -> &'static Mutex<Stats> {
     STATS.get_or_init(Mutex::default)
 }
 
-/// The console decoder still applies its older DLSS-only offset. Recover
-/// the incoming bias before applying this module's policy.
-fn console_desc(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
-    let mut desc = crate::sampler::console(words);
-    desc.MipLODBias = f32::from_bits(words[11]);
-    desc
-}
-
 pub(crate) fn adjust_console(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
-    adjust(console_desc(words))
+    adjust(crate::sampler::console(words))
 }
 
 /// The sampler the title made, with any requested mip bias and anisotropy override.
@@ -311,7 +319,7 @@ mod tests {
         w[3] = 2; // linear mips
         w[10] = 1000.0f32.to_bits();
         words(&mut w);
-        console_desc(&w)
+        crate::sampler::console(&w)
     }
 
     #[test]

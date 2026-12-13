@@ -255,6 +255,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_MFG_UNLOCKER",
     "LARP_DLSS_PRESET",
     "LARP_DLSS_PRESET_DLAA",
+    "LARP_DLSS_PRESET_ULTRA_QUALITY",
     "LARP_DLSS_PRESET_QUALITY",
     "LARP_DLSS_PRESET_BALANCED",
     "LARP_DLSS_PRESET_PERFORMANCE",
@@ -266,15 +267,31 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_SUBRENDER_WORKERS",
     "LARP_LAZY_PIPELINES",
     "LARP_PERF_OVERLAY",
+    "LARP_PERF_KEY",
+    "LARP_PERF_ADV_KEY",
+    "LARP_PERF_POS",
+    "LARP_PERF_SCALE",
+    "LARP_PERF_SECTIONS",
     "LARP_HIDE_PIPELINE_BANNER",
     "LARP_GAME_LANGUAGE",
     "LARP_ULTRAWIDE",
+    "LARP_NO_MODS",
     "LARP_NO_TEARING",
     "LARP_VSYNC",
     "LARP_ASYNC_COMPUTE",
     "LARP_F16_NATIVE",
     "LARP_SDL_PATH",
     "LARP_WEATHER_FIX",
+    "LARP_MASTER_VOLUME",
+    "LARP_AUDIO_MUTE",
+    "LARP_OPUS",
+    "LARP_AUDIO_ASYNC",
+    "LARP_AUDIO_BUFFER_MS",
+    "LARP_AUDIO_PRIORITY",
+    "LARP_XMA_HOLD_MS",
+    "LARP_HAPTICS_GAIN_DB",
+    "LARP_RT_FAST_TRACE",
+    "LARP_TITLE_DENOISERS",
     "LARP_DS_TRIGGERS",
     "LARP_DS_HAPTICS",
     "LARP_DS_TRIGGER_STRENGTH",
@@ -282,8 +299,11 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_MIP_BIAS",
     "LARP_ANISOTROPY",
     "LARP_IMAGE_TELEMETRY",
+    "LARP_STREAM_PRESSURE_MARGIN_PCT",
     "LARP_KEPT_MIPS_MB",
     "LARP_DSTORAGE_CACHE_GB",
+    "LARP_D3D12_DRED",
+    "LARP_PARACHUTE_GUARD",
 ];
 
 /// A `LARP_*` variable (its name in upper case) the launcher owns: cleared before each launch
@@ -461,7 +481,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         match saved_settings.get("frame_generation").map(String::as_str) {
             Some("2x") => Some("2"),
             Some("3x") => Some("3"),
-            Some("4x") => Some("4"),
+            Some("4x" | "5x" | "6x") => Some("4"),
             _ => None,
         }
     } else {
@@ -482,15 +502,36 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             }
         }
     }
-    if launch.resolution != DEFAULT {
+    let resolved_resolution = if launch.resolution != DEFAULT {
+        Some(launch.resolution.clone())
+    } else if let Some((mw, mh)) = crate::hardware::primary_display_size() {
+        let exact = format!("{mw}x{mh}");
+        if settings::output_choice(&exact).is_some() {
+            Some(exact)
+        } else {
+            SETTINGS
+                .iter()
+                .find(|def| def.key == "resolution")
+                .and_then(|def| {
+                    def.choices.iter().find_map(|c| {
+                        let (w, h) = settings::size_of(c.value);
+                        (w <= mw && h <= mh).then(|| c.text.to_owned())
+                    })
+                })
+        }
+    } else {
+        None
+    };
+    if let Some(res) = resolved_resolution {
         let resolution = SETTINGS.iter().find(|def| def.key == "resolution").unwrap();
-        child.env(resolution.env.unwrap(), &launch.resolution);
+        child.env(resolution.env.unwrap(), res);
     }
     if launch.dlss_preset != DEFAULT {
         child.env("LARP_DLSS_PRESET", &launch.dlss_preset);
     }
     for (key, value) in [
         ("LARP_DLSS_PRESET_DLAA", &launch.dlss_preset_dlaa),
+        ("LARP_DLSS_PRESET_ULTRA_QUALITY", &launch.dlss_preset_ultra_quality),
         ("LARP_DLSS_PRESET_QUALITY", &launch.dlss_preset_quality),
         ("LARP_DLSS_PRESET_BALANCED", &launch.dlss_preset_balanced),
         ("LARP_DLSS_PRESET_PERFORMANCE", &launch.dlss_preset_performance),
@@ -521,7 +562,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
 
     child
-        .env("LARP_RT", "hardware")
+        .env("LARP_RT", &launch.rt)
         .env(
             "LARP_SUBRENDER_WORKERS",
             launch.subrender_workers.to_string(),
@@ -532,9 +573,65 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         )
         .env(
             "LARP_PERF_OVERLAY",
-            if launch.perf_overlay { "1" } else { "0" },
+            if !launch.perf_overlay {
+                "0"
+            } else {
+                match launch.perf_start_mode.as_str() {
+                    "simple" => "simple",
+                    _ => "1",
+                }
+            },
         )
+        .env("LARP_PERF_KEY", &launch.perf_key)
+        .env("LARP_PERF_ADV_KEY", &launch.perf_adv_key)
+        .env("LARP_PERF_POS", &launch.perf_position)
+        .env("LARP_PERF_SECTIONS", &launch.perf_sections)
         .env("LARP_ULTRAWIDE", if launch.ultrawide { "1" } else { "0" });
+    if !launch.mods_enabled {
+        child.env("LARP_NO_MODS", "1");
+    }
+    if launch.master_volume < 100 {
+        child.env("LARP_MASTER_VOLUME", launch.master_volume.to_string());
+    }
+    if launch.audio_muted {
+        child.env("LARP_AUDIO_MUTE", "1");
+    }
+    if launch.audio_decoder == "pure" {
+        child.env("LARP_OPUS", "pure");
+    }
+    if !launch.audio_async {
+        child.env("LARP_AUDIO_ASYNC", "0");
+    }
+    if launch.audio_buffer_ms != 60 {
+        child.env("LARP_AUDIO_BUFFER_MS", launch.audio_buffer_ms.to_string());
+    }
+    if !launch.audio_priority {
+        child.env("LARP_AUDIO_PRIORITY", "0");
+    }
+    if launch.xma_hold_ms != 50 {
+        child.env("LARP_XMA_HOLD_MS", launch.xma_hold_ms.to_string());
+    }
+    if launch.haptics_gain_db != 8 {
+        child.env("LARP_HAPTICS_GAIN_DB", launch.haptics_gain_db.to_string());
+    }
+    match launch.rt_fast_trace.as_str() {
+        "off" => {
+            child.env("LARP_RT_FAST_TRACE", "off");
+        }
+        "tlas" => {
+            child.env("LARP_RT_FAST_TRACE", "tlas");
+        }
+        _ => {}
+    }
+    match launch.rt_denoiser.as_str() {
+        "off" => {
+            child.env("LARP_TITLE_DENOISERS", "0");
+        }
+        "reflections" => {
+            child.env("LARP_TITLE_DENOISERS", "reflections");
+        }
+        _ => {}
+    }
     if launch.hide_pipeline_banner {
         child.env("LARP_HIDE_PIPELINE_BANNER", "1");
     }
@@ -574,6 +671,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         "auto" => {
             child.env("LARP_MIP_BIAS", "auto");
         }
+        "off" => {
+            child.env("LARP_MIP_BIAS", "off");
+        }
         "custom" => {
             if let Some(bias) = launch.mip_bias {
                 child.env("LARP_MIP_BIAS", bias.to_string());
@@ -588,6 +688,15 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         "LARP_IMAGE_TELEMETRY",
         if launch.image_telemetry { "1" } else { "0" },
     );
+    if let Some(pct) = launch.stream_pressure_margin_pct {
+        child.env("LARP_STREAM_PRESSURE_MARGIN_PCT", pct.min(50).to_string());
+    }
+    if launch.gpu_crash_diagnostics {
+        child.env("LARP_D3D12_DRED", "1");
+    }
+    if launch.parachute_guard {
+        child.env("LARP_PARACHUTE_GUARD", "1");
+    }
     if let Some(mb) = launch.kept_mips_mb {
         child.env("LARP_KEPT_MIPS_MB", mb.to_string());
     }
@@ -1532,11 +1641,14 @@ mod tests {
         launch.resolution = "1920x1080".into();
         launch.dlss_preset = "k".into();
         launch.dlss_preset_dlaa = "M".into();
+        launch.dlss_preset_ultra_quality = "K".into();
         launch.dlss_preset_quality = "K".into();
         launch.dlss_preset_balanced = "K".into();
         launch.dlss_preset_performance = "L".into();
         launch.rr_preset = "J".into();
         launch.dlss_int8 = "m-int8".into();
+        launch.stream_pressure_margin_pct = Some(10);
+        launch.parachute_guard = true;
         launch.ultimate_edition = true;
         launch.allow_tearing = false;
         launch.ds_triggers = false;
@@ -1548,6 +1660,8 @@ mod tests {
         launch.anisotropy = "16".into();
         launch.kept_mips_mb = Some(1024);
         launch.dstorage_cache_gb = Some(4);
+        launch.gpu_crash_diagnostics = true;
+        launch.rt = "off".into();
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
         let set: Vec<String> = child
             .get_envs()
@@ -1561,16 +1675,30 @@ mod tests {
             "LARP_MIP_BIAS",
             "LARP_ANISOTROPY",
             "LARP_IMAGE_TELEMETRY",
+            "LARP_DLSS_PRESET_ULTRA_QUALITY",
             "LARP_DLSS_PRESET_QUALITY",
             "LARP_RR_PRESET",
+            "LARP_STREAM_PRESSURE_MARGIN_PCT",
             "LARP_KEPT_MIPS_MB",
             "LARP_DSTORAGE_CACHE_GB",
+            "LARP_D3D12_DRED",
+            "LARP_PARACHUTE_GUARD",
         ] {
             assert!(set.iter().any(|k| k == key), "{key} not set by the test launch");
         }
         for key in &set {
             assert!(is_managed_larp_env(key), "{key} is set by prepare_command but not managed");
         }
+
+        // Disabled overlay always emits LARP_PERF_OVERLAY=0 even when perf_start_mode was stale.
+        config.launch.perf_overlay = false;
+        config.launch.perf_start_mode = "full".into();
+        let child_off = prepare_command(&config, &root, Kind::Play).unwrap();
+        let perf_env = child_off
+            .get_envs()
+            .find(|(k, _)| k.eq_ignore_ascii_case("LARP_PERF_OVERLAY"))
+            .and_then(|(_, v)| v.map(|val| val.to_string_lossy().into_owned()));
+        assert_eq!(perf_env.as_deref(), Some("0"));
     }
 
     #[test]
@@ -1578,15 +1706,18 @@ mod tests {
         for key in [
             "LARP_PIPELINE_WORKERS",
             "LARP_SL_BUFFERS",
-            "LARP_RT_FAST_TRACE",
             "LARP_SLFG_NO_CAMERA",
             "LARP_SHADER_OPT",
-            "LARP_NO_MODS",
+            "LARP_SHADER_TRACE",
+            "LARP_SHADER_DUMP",
         ] {
             assert!(!is_managed_larp_env(key), "{key} is a user override and must not be cleared");
         }
         // (a managed key matches whatever case the variable was set in)
         assert!(is_managed_larp_env("LARP_RESOLUTION"));
         assert!(is_managed_larp_env("LARP_CACHE_DIR"));
+        assert!(is_managed_larp_env("LARP_RT_FAST_TRACE"));
+        assert!(is_managed_larp_env("LARP_MASTER_VOLUME"));
+        assert!(is_managed_larp_env("LARP_NO_MODS"));
     }
 }

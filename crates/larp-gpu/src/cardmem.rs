@@ -174,12 +174,7 @@ fn refresh_look(l: &mut Look) {
     if l.at.is_some_and(|at| l.frame == frame && at.elapsed() < HELD) {
         return;
     }
-    let asked = ASKED.load(Relaxed);
-    l.figures = crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
-        budget: if asked == 0 { system } else { system.min(asked) },
-        system,
-        used,
-    });
+    l.figures = fresh_figures();
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     l.placed = 0;
     (l.frame, l.at) = (frame, Some(Instant::now()));
@@ -187,6 +182,16 @@ fn refresh_look(l: &mut Look) {
     if l.figures.is_some_and(|f| f.used > f.target()) {
         add(LOOKS_OVER, 1);
     }
+}
+
+/// Sample after a large allocation without resetting this frame's placement accounting.
+pub(crate) fn fresh_figures() -> Option<Figures> {
+    let asked = ASKED.load(Relaxed);
+    crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
+        budget: if asked == 0 { system } else { system.min(asked) },
+        system,
+        used,
+    })
 }
 
 /// The card's memory as the layer goes by it this frame; `None`: the
@@ -308,13 +313,49 @@ pub(crate) struct Sample {
 }
 
 pub(crate) const MOST_PRESSURE: u32 = 4;
-/// The most the card past its target raises the pressure to (far and middle
-/// bands thinned, the nearest whole).
+/// The legacy cap when `LARP_STREAM_PRESSURE_MARGIN_PCT=0` (far and middle bands
+/// thinned, the nearest whole).
 const CARD_OVER_MOST: u32 = 2;
+/// Level raised when DXGI usage approaches budget within `LARP_STREAM_PRESSURE_MARGIN_PCT` (#1236).
+const NEAR_BUDGET_PRESSURE: u32 = 3;
+const DEFAULT_PRESSURE_MARGIN_PCT: u64 = 5;
 const RAISE_FRAMES: u32 = 8;
 const LOWER_FRAMES: u32 = 450;
 const BOUNCE_FRAMES: u32 = 300;
 const MOST_BOUNCES: u32 = 3;
+
+fn parse_pressure_margin(value: Option<&str>) -> u64 {
+    value
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(DEFAULT_PRESSURE_MARGIN_PCT, |pct| pct.min(50))
+}
+
+fn pressure_margin_pct() -> u64 {
+    static MARGIN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MARGIN.get_or_init(|| {
+        parse_pressure_margin(std::env::var("LARP_STREAM_PRESSURE_MARGIN_PCT").ok().as_deref())
+    })
+}
+
+/// Target cap from card VRAM usage alone (#1236):
+/// - `margin_pct == 0`: legacy `CARD_OVER_MOST` when past `target()`.
+/// - `margin_pct > 0`: `NEAR_BUDGET_PRESSURE` (3) at `min(target, budget * (100 - margin) / 100)`,
+///   rising to `MOST_PRESSURE` (4) at/over `budget`.
+fn card_pressure_cap(f: Figures, margin_pct: u64) -> u32 {
+    if margin_pct == 0 {
+        return u32::from(f.used > f.target()) * CARD_OVER_MOST;
+    }
+    if f.budget > 0 && f.used >= f.budget {
+        return MOST_PRESSURE;
+    }
+    let threshold = ((u128::from(f.budget) * u128::from(100 - margin_pct)) / 100) as u64;
+    let trigger = f.target().min(threshold);
+    if f.used >= trigger {
+        NEAR_BUDGET_PRESSURE
+    } else {
+        0
+    }
+}
 
 impl Default for Pressure {
     fn default() -> Self {
@@ -327,13 +368,16 @@ impl Pressure {
     const NEW: Pressure = Pressure { level: 0, hot: 0, calm: 0, bounces: 0, since_lower: u32::MAX };
 
     /// Steps by one frame's figures; the new level if it changed.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn step(&mut self, s: Sample) -> Option<u32> {
+        self.step_with_cap(s, CARD_OVER_MOST)
+    }
+
+    fn step_with_cap(&mut self, s: Sample, card_cap: u32) -> Option<u32> {
         self.since_lower = self.since_lower.saturating_add(1);
-        // The card past its target raises only to CARD_OVER_MOST and holds
-        // there: much of its use is no streamed texture's (the runtime's,
-        // the title's targets and geometry), and thinning the near ones for
-        // it would leave them blurred for good. Refusals raise to the top.
-        let card_pressed = s.card_over && self.level < CARD_OVER_MOST;
+        // Card pressure rises early up to `card_cap` before budget saturation (#1236),
+        // while pool refusals always allow pushing to `MOST_PRESSURE`.
+        let card_pressed = s.card_over && self.level < card_cap;
         let pressed = s.refused > 0 || card_pressed;
         if pressed {
             self.calm = 0;
@@ -349,8 +393,8 @@ impl Pressure {
             return None;
         }
         self.hot = 0;
-        if s.pool_milli >= 900 || (s.card_over && self.level <= CARD_OVER_MOST) {
-            // Full but taking what it asks: hold.
+        if s.pool_milli >= 900 || (s.card_over && self.level <= card_cap) {
+            // Full or within active card pressure ceiling: hold.
             self.calm = 0;
             return None;
         }
@@ -389,12 +433,14 @@ pub(crate) fn pressure_tick(frame: u64) {
     let (p, seen) = &mut *g;
     let refused = refused_total.saturating_sub(*seen);
     *seen = refused_total;
-    let card_over = figures().is_some_and(|f| f.used > f.target());
+    let margin = pressure_margin_pct();
+    let card_cap = figures().map_or(0, |f| card_pressure_cap(f, margin));
+    let card_over = card_cap > 0;
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
     if frame % SUMMARY_FRAMES == 0 {
         summary(p.level, used, budget, refused);
     }
-    if let Some(level) = p.step(Sample { refused, pool_milli, card_over }) {
+    if let Some(level) = p.step_with_cap(Sample { refused, pool_milli, card_over }, card_cap) {
         PRESSURE_LEVEL.store(u64::from(level), Relaxed);
         tracing::info!(
             level,
@@ -801,5 +847,35 @@ mod tests {
             run(&mut p, CALM, LOWER_FRAMES << MOST_BOUNCES);
         }
         assert!(p.bounces <= MOST_BOUNCES);
+    }
+
+    #[test]
+    fn early_pressure_margin_ramps_before_budget_and_hits_top_at_budget() {
+        let budget = 8000 << 20;
+        let below = Figures { budget, system: budget, used: 7400 << 20 };
+        let near = Figures { budget, system: budget, used: 7650 << 20 };
+        let at_budget = Figures { budget, system: budget, used: budget };
+
+        assert_eq!(parse_pressure_margin(None), DEFAULT_PRESSURE_MARGIN_PCT);
+        assert_eq!(parse_pressure_margin(Some("0")), 0);
+        assert_eq!(parse_pressure_margin(Some("99")), 50);
+
+        assert_eq!(card_pressure_cap(below, 5), 0);
+        assert_eq!(card_pressure_cap(near, 5), NEAR_BUDGET_PRESSURE);
+        assert_eq!(card_pressure_cap(at_budget, 5), MOST_PRESSURE);
+        assert_eq!(card_pressure_cap(near, 0), 0);
+
+        let mut p = Pressure::default();
+        for _ in 0..(RAISE_FRAMES * NEAR_BUDGET_PRESSURE) {
+            p.step_with_cap(Sample { refused: 0, pool_milli: 500, card_over: true }, NEAR_BUDGET_PRESSURE);
+        }
+        assert_eq!(p.level, NEAR_BUDGET_PRESSURE);
+        // Should hold at level 3 without bouncing while card_cap == 3.
+        assert!(p.step_with_cap(Sample { refused: 0, pool_milli: 500, card_over: true }, NEAR_BUDGET_PRESSURE).is_none());
+        // Hitting budget raises cap to 4.
+        for _ in 0..RAISE_FRAMES {
+            p.step_with_cap(Sample { refused: 0, pool_milli: 500, card_over: true }, MOST_PRESSURE);
+        }
+        assert_eq!(p.level, MOST_PRESSURE);
     }
 }

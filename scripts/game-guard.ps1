@@ -9,12 +9,26 @@ Writes nothing inside the game directory; stores manifests in Report\.
 [CmdletBinding()]
 param(
     [string]$GameDir = 'C:\Games\Grand Theft Auto VI',
-    [string]$ManifestPath = (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) ("Report\game-manifest-" + (Get-Date -Format 'yyyy-MM-dd') + ".json")),
+    [string]$ManifestPath = '',
     [switch]$Snapshot,
     [switch]$Compare
 )
 
 $ErrorActionPreference = 'Stop'
+
+$explicitManifest = -not [string]::IsNullOrWhiteSpace($ManifestPath)
+if (-not $explicitManifest) {
+    $repoRoot = Split-Path -Parent $PSScriptRoot
+    $workspaceRoot = Split-Path -Parent $repoRoot
+    $reportDir = Join-Path $workspaceRoot 'Report'
+    $ManifestPath = Join-Path $reportDir ("game-manifest-" + (Get-Date -Format 'yyyy-MM-dd') + ".json")
+    if ($Compare -and -not $Snapshot -and -not (Test-Path -LiteralPath $ManifestPath -PathType Leaf)) {
+        $latest = Get-ChildItem -LiteralPath $reportDir -Filter 'game-manifest-*.json' -File -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending |
+            Select-Object -First 1
+        if ($latest) { $ManifestPath = $latest.FullName }
+    }
+}
 
 if (-not $Snapshot -and -not $Compare) {
     throw 'Specify -Snapshot or -Compare.'

@@ -55,7 +55,7 @@ pub const ASSET_NAME: &str = "nyxie-win64.zip";
 pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const MAX_RELEASE_ZIP: u64 = 256 * 1024 * 1024;
+const MAX_RELEASE_ZIP: u64 = 640 * 1024 * 1024;
 const MAX_RELEASE_MEMBER: u64 = 128 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize)]
@@ -397,7 +397,7 @@ fn download_verified_zip(
     let checksums_url = info
         .checksums_url
         .as_deref()
-        .context("Release is missing SHA256SUMS.txt — cannot verify update integrity")?;
+        .context("Release is missing SHA256SUMS.txt; cannot verify update integrity")?;
     ensure!(
         allowed_update_url(checksums_url),
         "Refusing checksums from an unknown host"
@@ -496,7 +496,7 @@ fn download_verified_zip(
 }
 
 /// Relative path allowed to be extracted from a Nyxie release archive.
-/// Never touches `data/`, `cache/`, runtime DLL folders, `launcher-config.json`, or game files.
+/// Never touches `data/`, `cache/`, `launcher-config.json`, or game files.
 fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     let normalized = raw.replace('\\', "/");
     let trimmed = normalized.trim_start_matches("./");
@@ -520,7 +520,7 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
             | "CHANGELOG.md",
             None,
         ) => Some(clean),
-        ("scripts" | "licenses" | "shader-replace", Some(_)) => Some(clean),
+        ("scripts" | "licenses" | "shader-replace" | "D3D12" | "bin", Some(_)) => Some(clean),
         _ => None,
     }
 }
@@ -544,7 +544,7 @@ fn write_atomic_file(dest: &Path, bytes: &[u8]) -> Result<()> {
             if dest.exists() {
                 fs::remove_file(dest).with_context(|| {
                     format!(
-                        "Could not replace {} — close Nyxie / the game before updating",
+                        "Could not replace {} (close Nyxie / the game before updating)",
                         dest.display()
                     )
                 })?;
@@ -779,7 +779,7 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, _core_exe: &Path) -> Re
     emit_progress(
         app,
         "restarting",
-        format!("Updated to v{} — restarting Nyxie…", info.latest_version),
+        format!("Updated to v{}: restarting Nyxie…", info.latest_version),
         0,
         None,
     );
@@ -938,6 +938,10 @@ mod tests {
             zw.start_file("shader-replace/0123456789abcdef.pixel.dxil", opts)
                 .unwrap();
             zw.write_all(b"SHADER").unwrap();
+            zw.start_file("D3D12/D3D12Core.dll", opts).unwrap();
+            zw.write_all(b"D3D12CORE").unwrap();
+            zw.start_file("bin/dlss/nvngx_dlss.dll", opts).unwrap();
+            zw.write_all(b"DLSS").unwrap();
             // Disallowed entries (traversal and user data) must be ignored.
             zw.start_file("../escape.txt", opts).unwrap();
             zw.write_all(b"NOPE").unwrap();
@@ -954,6 +958,14 @@ mod tests {
         assert_eq!(
             fs::read(dir.path().join("shader-replace/0123456789abcdef.pixel.dxil")).unwrap(),
             b"SHADER"
+        );
+        assert_eq!(
+            fs::read(dir.path().join("D3D12/D3D12Core.dll")).unwrap(),
+            b"D3D12CORE"
+        );
+        assert_eq!(
+            fs::read(dir.path().join("bin/dlss/nvngx_dlss.dll")).unwrap(),
+            b"DLSS"
         );
         // User data untouched!
         for name in custom {

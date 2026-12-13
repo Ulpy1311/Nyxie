@@ -191,7 +191,7 @@ pub(crate) fn capped() -> Option<(u32, u32)> {
     (cap > 0 && asked() > cap).then(|| (asked(), cap))
 }
 
-fn resolve_xess_dir() -> Result<std::path::PathBuf, String> {
+pub(crate) fn resolve_xess_dir() -> Result<std::path::PathBuf, String> {
     if let Ok(p) = std::env::var("LARP_XESS_PATH") {
         let trimmed = p.trim();
         if !trimmed.is_empty() {

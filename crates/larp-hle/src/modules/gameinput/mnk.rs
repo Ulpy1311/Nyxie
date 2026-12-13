@@ -309,6 +309,9 @@ pub(crate) struct NativeActionSettings {
     pub switch_shoulder: u8,
     pub dive: u8,
     pub vehicle_aim: u8,
+    pub jump: u8,
+    pub crouch: u8,
+    pub reload: u8,
 }
 
 impl Default for NativeActionSettings {
@@ -321,6 +324,9 @@ impl Default for NativeActionSettings {
             switch_shoulder: b'X',
             dive: 0x11, // Ctrl
             vehicle_aim: 2, // Mouse2
+            jump: 0x20, // Space
+            crouch: 0x11, // Ctrl
+            reload: b'R',
         }
     }
 }
@@ -340,16 +346,19 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta { key: "MoveDown", aliases: &[], label: "Back / Brake (LS Down)", about: "Move backward on foot, brake/reverse in vehicles when KeyboardDriving=1.", default_text: "S" },
     ControlMeta { key: "MoveLeft", aliases: &[], label: "Strafe / Steer Left", about: "Left stick left.", default_text: "A" },
     ControlMeta { key: "MoveRight", aliases: &[], label: "Strafe / Steer Right", about: "Left stick right.", default_text: "D" },
-    ControlMeta { key: "Sprint", aliases: &[], label: "Auto-Sprint (Optional)", about: "Optional dedicated sprint key while moving (uses SprintMode: tap/holda/click/hold). Default none since A = Shift, Enter.", default_text: "none" },
+    ControlMeta { key: "Sprint", aliases: &[], label: "Sprint (Native / LS)", about: "Hold to sprint on foot (drives native INPUT_SPRINT, with SprintMode fallback).", default_text: "Shift" },
+    ControlMeta { key: "Jump", aliases: &["jump"], label: "Jump / Climb", about: "On-foot jump and climb (drives native INPUT_JUMP on Space without melee overlap).", default_text: "Space" },
+    ControlMeta { key: "Crouch", aliases: &["crouch", "Duck"], label: "Crouch / Stealth", about: "On-foot crouch toggle/hold (drives native INPUT_DUCK without triggering LS sprint).", default_text: "Ctrl" },
+    ControlMeta { key: "Reload", aliases: &["reload"], label: "Reload Weapon", about: "Native weapon reload key (drives INPUT_RELOAD cleanly without triggering B crouch).", default_text: "R" },
     ControlMeta { key: "RT", aliases: &[], label: "Shoot / Right Trigger", about: "Right trigger (shoot on foot, throttle up in aircraft).", default_text: "Mouse1" },
     ControlMeta { key: "LT", aliases: &[], label: "Aim / Left Trigger", about: "Left trigger (aim on foot, throttle down in aircraft).", default_text: "Mouse2" },
-    ControlMeta { key: "A", aliases: &[], label: "Sprint / Confirm (A)", about: "Xbox A button: sprint/run, swim faster, confirm in menus (Shift + Enter by default).", default_text: "Shift, Enter" },
-    ControlMeta { key: "B", aliases: &[], label: "Reload / Cancel (B)", about: "Xbox B button (reload, cancel/back).", default_text: "R, Backspace" },
-    ControlMeta { key: "X", aliases: &[], label: "Jump / Melee (X)", about: "Xbox X button (jump, climb, boat jump, Auto Drive, Camera 1/2/3 on Hold Down, drive-by weapon switch).", default_text: "Space, X" },
+    ControlMeta { key: "A", aliases: &[], label: "Confirm / Jump (A)", about: "Xbox A button: confirm in menus, jump/climb in Default scheme (Space + Enter by default).", default_text: "Space, Enter" },
+    ControlMeta { key: "B", aliases: &[], label: "Cancel / Back (B)", about: "Xbox B button (menu cancel/back; Classic reload).", default_text: "Backspace" },
+    ControlMeta { key: "X", aliases: &[], label: "Melee / Contextual (X)", about: "Xbox X button (melee, contextual action, boat jump, Classic jump).", default_text: "X" },
     ControlMeta { key: "Y", aliases: &[], label: "Enter / Exit Vehicle (Y)", about: "Xbox Y button.", default_text: "F" },
     ControlMeta { key: "LB", aliases: &[], label: "Weapon Wheel / Loadout (LB)", about: "Xbox Left Bumper.", default_text: "Tab" },
     ControlMeta { key: "RB", aliases: &[], label: "Cover / Car Fire (RB)", about: "Xbox Right Bumper.", default_text: "Q, Mouse5" },
-    ControlMeta { key: "LS", aliases: &[], label: "Crouch / Horn (LS)", about: "Xbox Left Stick click (crouch on foot, horn in vehicles, gear in aircraft).", default_text: "Ctrl" },
+    ControlMeta { key: "LS", aliases: &[], label: "Horn / Gear (LS)", about: "Xbox Left Stick click (horn in vehicles, gear in aircraft; suppressed on foot when shared with Ctrl Crouch).", default_text: "Ctrl" },
     ControlMeta { key: "RS", aliases: &[], label: "Look Behind (RS)", about: "Xbox Right Stick click.", default_text: "C, Mouse3" },
     ControlMeta { key: "Focus", aliases: &[], label: "Focus / Special (LS+RS)", about: "1-button LS + RS press simultaneously.", default_text: "CapsLock, Mouse4" },
     ControlMeta { key: "Menu", aliases: &[], label: "Pause / Menu (Start)", about: "Open pause menu.", default_text: "Esc" },
@@ -390,6 +399,9 @@ KeyboardDriving = 1
 VehicleAutoCenter = auto
 NativeActions = 1
 WheelWeaponSwitch = 1
+Jump = Space
+Crouch = Ctrl
+Reload = R
 Headlights = H
 QuickThrow = G
 SwitchShoulder = X
@@ -404,13 +416,13 @@ MoveUp = W
 MoveDown = S
 MoveLeft = A
 MoveRight = D
-Sprint = none
-SprintMode = tap
+Sprint = Shift
+SprintMode = hold
 RT = Mouse1
 LT = Mouse2
-A = Shift, Enter
-B = R, Backspace
-X = Space, X
+A = Space, Enter
+B = Backspace
+X = X
 Y = F
 LB = Tab
 RB = Q, Mouse5
@@ -441,6 +453,30 @@ pub(crate) fn vehicle_settings() -> Option<VehicleSettings> {
 /// Surgical native-action bridge settings; `None` while mouse and keyboard is off.
 pub(crate) fn native_action_settings() -> Option<NativeActionSettings> {
     load_bindings().map(|b| b.native_actions)
+}
+
+pub(crate) fn sprint_keys_held_now(vk_down: &dyn Fn(u8) -> bool) -> bool {
+    load_bindings().is_some_and(|b| b.sprint.iter().copied().any(vk_down))
+}
+
+pub(crate) fn quick_nav_held_now(vk_down: &dyn Fn(u8) -> bool) -> bool {
+    load_bindings().is_some_and(|b| {
+        b.buttons
+            .iter()
+            .any(|&(vk, bit)| bit == DOWN && vk != 0 && vk_down(vk))
+    })
+}
+
+fn first_key(input: &str) -> Result<u8, ()> {
+    if is_unbound(input) {
+        return Ok(0);
+    }
+    for part in input.split(',') {
+        if !is_unbound(part) {
+            return key(part).ok_or(());
+        }
+    }
+    Ok(0)
 }
 
 fn flag(input: &str) -> Option<bool> {
@@ -662,7 +698,7 @@ fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
         enabled: true,
         buttons: Vec::new(),
         axes: Default::default(),
-        sensitivity: 0.045,
+        sensitivity: 0.135,
         sprint: Vec::new(),
         sprint_mode: SprintMode::default(),
         aim: AimSettings::default(),
@@ -737,23 +773,35 @@ fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
             continue;
         }
         if out.eq_ignore_ascii_case("Headlights") || out.eq_ignore_ascii_case("headlights") {
-            b.native_actions.headlights = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+            b.native_actions.headlights = first_key(input).map_err(|()| err())?;
             continue;
         }
         if out.eq_ignore_ascii_case("QuickThrow") || out.eq_ignore_ascii_case("quick_throw") {
-            b.native_actions.quick_throw = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+            b.native_actions.quick_throw = first_key(input).map_err(|()| err())?;
             continue;
         }
         if out.eq_ignore_ascii_case("SwitchShoulder") || out.eq_ignore_ascii_case("switch_shoulder") {
-            b.native_actions.switch_shoulder = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+            b.native_actions.switch_shoulder = first_key(input).map_err(|()| err())?;
             continue;
         }
         if out.eq_ignore_ascii_case("Dive") || out.eq_ignore_ascii_case("dive") {
-            b.native_actions.dive = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+            b.native_actions.dive = first_key(input).map_err(|()| err())?;
             continue;
         }
         if out.eq_ignore_ascii_case("VehicleAim") || out.eq_ignore_ascii_case("vehicle_aim") {
-            b.native_actions.vehicle_aim = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+            b.native_actions.vehicle_aim = first_key(input).map_err(|()| err())?;
+            continue;
+        }
+        if out.eq_ignore_ascii_case("Jump") {
+            b.native_actions.jump = first_key(input).map_err(|()| err())?;
+            continue;
+        }
+        if out.eq_ignore_ascii_case("Crouch") || out.eq_ignore_ascii_case("Duck") {
+            b.native_actions.crouch = first_key(input).map_err(|()| err())?;
+            continue;
+        }
+        if out.eq_ignore_ascii_case("Reload") {
+            b.native_actions.reload = first_key(input).map_err(|()| err())?;
             continue;
         }
         if out.eq_ignore_ascii_case("Focus") {
@@ -768,25 +816,25 @@ fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
             continue;
         }
         if out.eq_ignore_ascii_case("Handbrake") {
-            b.handbrake = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+            b.handbrake = first_key(input).map_err(|()| err())?;
             continue;
         }
         if out.eq_ignore_ascii_case("AircraftYawLeft")
             || out.eq_ignore_ascii_case("aircraft_yaw_left")
             || out.eq_ignore_ascii_case("YawLeft")
         {
-            b.aircraft_yaw_left = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+            b.aircraft_yaw_left = first_key(input).map_err(|()| err())?;
             continue;
         }
         if out.eq_ignore_ascii_case("AircraftYawRight")
             || out.eq_ignore_ascii_case("aircraft_yaw_right")
             || out.eq_ignore_ascii_case("YawRight")
         {
-            b.aircraft_yaw_right = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+            b.aircraft_yaw_right = first_key(input).map_err(|()| err())?;
             continue;
         }
         if out.eq_ignore_ascii_case("RightStickMouse") || out.eq_ignore_ascii_case("right_stick_mouse") {
-            b.right_stick_mouse = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+            b.right_stick_mouse = first_key(input).map_err(|()| err())?;
             continue;
         }
         let target_is_sprint = out.eq_ignore_ascii_case("Sprint");
@@ -908,7 +956,7 @@ fn store() -> Option<&'static LiveStore> {
             let (mut path, exists) = configured_path();
             let raw_text = if exists {
                 match std::fs::read_to_string(&path) {
-                    Ok(s) => s,
+                    Ok(s) => upgrade_legacy_stock_ini(&path, s),
                     Err(e) => {
                         tracing::warn!(file = %path.display(), "mouse and keyboard: off, bindings.ini does not read: {e}");
                         return None;
@@ -1147,6 +1195,13 @@ fn bound_keys_of(b: &Bindings) -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
     } else {
         btn(A)
     };
+    let ls_keys = if !b.sprint.is_empty() && matches!(b.sprint_mode, SprintMode::Click | SprintMode::HoldLs) {
+        let mut combined = b.sprint.clone();
+        combined.extend(btn(LEFT_STICK));
+        dedup(combined)
+    } else {
+        btn(LEFT_STICK)
+    };
     vec![
         (C::Menu, btn(MENU)),
         (C::View, btn(VIEW)),
@@ -1160,7 +1215,7 @@ fn bound_keys_of(b: &Bindings) -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
         (C::Right, btn(RIGHT)),
         (C::LeftShoulder, btn(LEFT_SHOULDER)),
         (C::RightShoulder, btn(RIGHT_SHOULDER)),
-        (C::LeftStick, btn(LEFT_STICK)),
+        (C::LeftStick, ls_keys),
         (C::RightStick, btn(RIGHT_STICK)),
         (C::LeftTrigger, axis(0)),
         (C::RightTrigger, axis(1)),
@@ -1436,6 +1491,47 @@ fn normalize_unit_circle(x: f32, y: f32) -> (f32, f32) {
 
 /// Evaluates the virtual gamepad state for the current seat, UI mode, and held keys.
 #[allow(clippy::too_many_arguments)]
+fn upgrade_legacy_stock_ini(path: &Path, raw: String) -> String {
+    let has_native_foot = raw.lines().any(|line| {
+        let k = line.split('=').next().unwrap_or("").trim();
+        k.eq_ignore_ascii_case("Jump")
+            || k.eq_ignore_ascii_case("Crouch")
+            || k.eq_ignore_ascii_case("Reload")
+    });
+    if has_native_foot {
+        return raw;
+    }
+    let Ok(parsed) = parse(&raw) else {
+        return raw;
+    };
+    let a_keys: Vec<u8> = parsed.buttons.iter().filter(|&&(_, bt)| bt == A).map(|&(vk, _)| vk).collect();
+    let b_keys: Vec<u8> = parsed.buttons.iter().filter(|&&(_, bt)| bt == B).map(|&(vk, _)| vk).collect();
+    let x_keys: Vec<u8> = parsed.buttons.iter().filter(|&&(_, bt)| bt == X).map(|&(vk, _)| vk).collect();
+    let untouched_stock = parsed.sprint.is_empty()
+        && parsed.sprint_mode == SprintMode::TapA
+        && a_keys == vec![0x10, 0x0D]
+        && b_keys == vec![b'R', 0x08]
+        && x_keys == vec![0x20, b'X'];
+    if !untouched_stock {
+        return raw;
+    }
+    let mut updated = upsert_ini_key(&raw, "Sprint", &[], "Shift");
+    updated = upsert_ini_key(&updated, "SprintMode", &[], "hold");
+    updated = upsert_ini_key(&updated, "Jump", &[], "Space");
+    updated = upsert_ini_key(&updated, "Crouch", &["crouch", "Duck"], "Ctrl");
+    updated = upsert_ini_key(&updated, "Reload", &[], "R");
+    updated = upsert_ini_key(&updated, "A", &[], "Space, Enter");
+    updated = upsert_ini_key(&updated, "B", &[], "Backspace");
+    updated = upsert_ini_key(&updated, "X", &[], "X");
+    if save_atomic(path, &updated).is_ok() {
+        tracing::info!(
+            file = %path.display(),
+            "mouse and keyboard: upgraded legacy stock bindings (Shift=Sprint, Space=Jump, Ctrl=Crouch, R=Reload)"
+        );
+    }
+    updated
+}
+
 fn eval_pad(
     b: &Bindings,
     held: impl Fn(u8) -> bool,
@@ -1448,11 +1544,25 @@ fn eval_pad(
     sprint_buttons: u32,
     mouse_stick: [f32; 2],
 ) -> PadState {
+    eval_pad_impl(b, held, keys, seat, cinematic, radial_wheel, ui, ui_pad, sprint_buttons, mouse_stick, false, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_pad_impl(
+    b: &Bindings,
+    held: impl Fn(u8) -> bool,
+    keys: &[KeyState],
+    seat: Seat,
+    cinematic: bool,
+    radial_wheel: bool,
+    ui: UiMode,
+    ui_pad: PadState,
+    sprint_buttons: u32,
+    mouse_stick: [f32; 2],
+    native_jump_on: bool,
+    native_duck_on: bool,
+) -> PadState {
     let in_world = ui == UiMode::None;
-    // Holding D-Pad Down opens GTA VI's Quick Navigation / Camera overlay
-    // (`CINEMATIC [Esc]`, `MARKERS [Tab][Q]`, `CAMERA 1/2/3 [Space]`); yield
-    // Space handbrake and aircraft yaw/shoot overrides so overlay buttons work
-    // natively in cars and aircraft while keeping W/S/A/D driving intact.
     let quick_nav_held = in_world
         && b.buttons
             .iter()
@@ -1467,18 +1577,21 @@ fn eval_pad(
         && b.buttons.iter().any(|&(vk, bit)| {
             bit == RIGHT_SHOULDER && vk != 0 && (vk == yaw_left_vk || vk == yaw_right_vk)
         });
-    let space_is_only_x = b.buttons.iter().any(|&(vk, bit)| vk == 0x20 && bit == X)
-        && !b.buttons.iter().any(|&(vk, bit)| vk == 0x20 && bit != X);
+    let space_is_primary = b
+        .buttons
+        .iter()
+        .any(|&(vk, bit)| vk == 0x20 && (bit == X || bit == A))
+        && !b
+            .buttons
+            .iter()
+            .any(|&(vk, bit)| vk == 0x20 && bit != X && bit != A);
     let shoot_fallback_vk =
-        if yaw_stole_rb && space_is_only_x && yaw_left_vk != 0x20 && yaw_right_vk != 0x20 {
+        if yaw_stole_rb && space_is_primary && yaw_left_vk != 0x20 && yaw_right_vk != 0x20 {
             0x20
         } else {
             0
         };
     let lean_key = |vk: u8| matches!(vk, 0x10 | 0x11 | 0xA0..=0xA3);
-    // While aiming on foot with `NativeActions = 1`, suppress the `SwitchShoulder` key
-    // (default `X`) from pressing Xbox pad buttons (e.g. `X = Space, X`) so it only fires
-    // native `INPUT_SWITCH_SHOULDER` without jumping/rolling/reloading.
     let aiming_on_foot = in_world
         && seat == Seat::None
         && !radial_wheel
@@ -1488,6 +1601,30 @@ fn eval_pad(
         && b.native_actions.switch_shoulder != 0
     {
         b.native_actions.switch_shoulder
+    } else {
+        0
+    };
+    let suppress_jump_vk = if native_jump_on
+        && in_world
+        && seat == Seat::None
+        && !radial_wheel
+        && !quick_nav_held
+        && !aiming_on_foot
+        && b.native_actions.enabled
+        && b.native_actions.jump != 0
+    {
+        b.native_actions.jump
+    } else {
+        0
+    };
+    let suppress_duck_ls_vk = if native_duck_on
+        && in_world
+        && seat == Seat::None
+        && !radial_wheel
+        && b.native_actions.enabled
+        && b.native_actions.crouch != 0
+    {
+        b.native_actions.crouch
     } else {
         0
     };
@@ -1502,10 +1639,17 @@ fn eval_pad(
                 && !(yaw_right_vk != 0 && vk == yaw_right_vk)
                 && !(shoot_fallback_vk != 0 && vk == shoot_fallback_vk)
                 && !(suppress_shoulder_vk != 0 && vk == suppress_shoulder_vk)
+                && !(suppress_jump_vk != 0 && (bit == A || bit == X) && vk == suppress_jump_vk)
+                && !(suppress_duck_ls_vk != 0 && bit == LEFT_STICK && vk == suppress_duck_ls_vk)
                 && held(vk)
         })
         .fold(ui_pad.buttons, |v, &(_, bit)| v | bit)
         | sprint_buttons;
+
+    // Quick Nav (Hold D-Pad Down) / Cinematic Camera use Space for X (`CAMERA 1/2/3` / Auto Drive).
+    if in_world && (cinematic || quick_nav_held) && b.handbrake == 0x20 && held(0x20) {
+        buttons |= X;
+    }
 
     if handbrake_active && held(b.handbrake) {
         buttons |= A;
@@ -1775,9 +1919,13 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     let cinematic = driving && crate::vehicle::is_cinematic_camera_active();
     let moving = b.axes[2..6].iter().any(|vks| vks.iter().copied().any(&held));
     let sprint_wanted = ui == UiMode::None && !driving && moving && b.sprint.iter().copied().any(&held);
-    let sprint_buttons = lock_sprint().step(sprint_wanted, now, b.sprint_mode);
+    let sprint_buttons = if b.native_actions.enabled && crate::native_actions::sprint_bridged() {
+        0
+    } else {
+        lock_sprint().step(sprint_wanted, now, b.sprint_mode)
+    };
 
-    Some(eval_pad(
+    Some(eval_pad_impl(
         b,
         held,
         keys,
@@ -1788,6 +1936,8 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         ui_pad,
         sprint_buttons,
         m.stick,
+        crate::native_actions::jump_bridged(),
+        crate::native_actions::duck_bridged(),
     ))
 }
 
@@ -2481,8 +2631,11 @@ mod tests {
         let parsed = parse(DEFAULT_BINDINGS_INI).expect("DEFAULT_BINDINGS_INI must parse");
         assert!(parsed.vehicle.keyboard_driving);
         assert_eq!(parsed.vehicle.auto_center, AutoCenterMode::Auto);
-        assert_eq!(parsed.sprint_mode, SprintMode::TapA);
-        assert!(parsed.sprint.is_empty());
+        assert_eq!(parsed.sprint_mode, SprintMode::HoldLs);
+        assert_eq!(parsed.sprint, vec![0x10]);
+        assert_eq!(parsed.native_actions.jump, 0x20);
+        assert_eq!(parsed.native_actions.crouch, 0x11);
+        assert_eq!(parsed.native_actions.reload, b'R');
         assert_eq!(parsed.focus, vec![0x14, 5]);
         assert_eq!(parsed.aircraft_yaw_left, b'Q');
         assert_eq!(parsed.aircraft_yaw_right, b'E');
@@ -2498,8 +2651,9 @@ mod tests {
         use larp_core::pad::PadControl as C;
         let bound = bound_keys_of(&parsed);
         let keys_of = |c: C| bound.iter().find(|(k, _)| *k == c).map(|(_, v)| v.clone()).unwrap_or_default();
-        assert_eq!(keys_of(C::A), vec![16, 13], "A prompts show Shift first, then Enter");
-        assert_eq!(keys_of(C::X), vec![32, b'X']);
+        assert_eq!(keys_of(C::A), vec![0x20, 13], "A prompts show Space first, then Enter");
+        assert_eq!(keys_of(C::LeftStick), vec![0x10, 0x11], "LS prompts include Shift Sprint in hold mode");
+        assert_eq!(keys_of(C::X), vec![b'X']);
         assert_eq!(keys_of(C::Y), vec![b'F']);
         assert_eq!(keys_of(C::RightTrigger), vec![1]);
         assert_eq!(keys_of(C::LeftTrigger), vec![2]);
@@ -2646,7 +2800,7 @@ mod tests {
         assert_eq!(aim_x.left_trigger, 1.0);
         assert_eq!(aim_x.buttons & X, 0, "X must not send Xbox X while aiming on foot");
 
-        // Aiming on foot (Mouse2 + Space): Space still sends Xbox X (combat roll / jump).
+        // Aiming on foot (Mouse2 + Space): Space sends Xbox A (combat roll / jump).
         let aim_space = eval_pad(
             &b,
             |vk| vk == 2 || vk == 0x20,
@@ -2659,7 +2813,24 @@ mod tests {
             0,
             [0.0; 2],
         );
-        assert_eq!(aim_space.buttons & X, X);
+        assert_eq!(aim_space.buttons & A, A);
+
+        // With native Jump + Duck active on foot: Space suppresses A/X and Ctrl suppresses LS Sprint.
+        let bridged = eval_pad_impl(
+            &b,
+            |vk| vk == 0x20 || vk == 0xA2,
+            &[ks(0x20), ks(0xA2)],
+            Seat::None,
+            false,
+            false,
+            UiMode::None,
+            PadState::default(),
+            0,
+            [0.0; 2],
+            true,
+            true,
+        );
+        assert_eq!(bridged.buttons & (A | X | LEFT_STICK), 0);
 
         // Walking without aiming (X alone): X still sends Xbox X normally.
         let walk_x = eval_pad(
