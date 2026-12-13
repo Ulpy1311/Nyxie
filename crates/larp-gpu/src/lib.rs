@@ -98,6 +98,7 @@ pub mod object;
 pub mod overlay;
 mod perf_flags;
 pub mod pipeline;
+mod telemetry;
 mod primitive;
 pub mod query;
 pub mod queue;

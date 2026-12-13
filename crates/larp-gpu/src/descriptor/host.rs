@@ -2771,6 +2771,7 @@ pub(crate) mod buffer_null {
 /// (`crate::nullviews`, one of [`buffer_null`]), counted for the path
 /// making it.
 fn null_buffer(_why: u8) {
+    crate::telemetry::record_null_buffer();
     #[cfg(feature = "diagnostics")]
     crate::nullviews::made_null(_why);
 }
@@ -3535,11 +3536,13 @@ fn make_inner(
                 }
                 let mut desc = desc.as_ref().map(srv_desc);
                 if !fits(&shape, desc.as_mut().map(|d| &mut d.Format), false, copy.casts()) {
+                    crate::telemetry::record_null_texture();
                     return None;
                 }
                 if let Some(d) = &desc
                     && !in_texture_desc(&shape, &view_words(d), 4, false)
                 {
+                    crate::telemetry::record_null_texture();
                     return None;
                 }
                 // A list already sent may read the slot: the texture must be
@@ -3607,11 +3610,13 @@ fn make_inner(
             // SAFETY: the selected texture or its twin is live.
             let shape = unsafe { texture.GetDesc() };
             if !fits(&shape, desc.as_mut().map(|d| &mut d.Format), true, &[]) {
+                crate::telemetry::record_null_texture();
                 return None;
             }
             if let Some(d) = &desc
                 && !in_texture_desc(&shape, &view_words(d), 2, true)
             {
+                crate::telemetry::record_null_texture();
                 return None;
             }
             crate::residency::settle(texture);
@@ -3672,6 +3677,7 @@ fn make_inner(
                 // itself is not mirrored; give it a resource as shader
                 // views of such textures get when a dispatch writes one.
                 once!(dimension = resource[0], "unordered texture view: of a texture the title placed, not mirrored, not made");
+                crate::telemetry::record_null_texture();
                 return None;
             }
             // The resource description's width, after the alignment, cut
@@ -3709,6 +3715,7 @@ fn make_event_found(
     let (hosted, words) = match found {
         Ok(found) => found,
         Err(_miss) => {
+            crate::telemetry::record_null_texture();
             #[cfg(feature = "diagnostics")]
             crate::nullviews::made(match _miss {
                 crate::texevents::Miss::NoEntry => crate::nullviews::NO_ENTRY,
@@ -3722,6 +3729,7 @@ fn make_event_found(
     // (Made here if neither the texture thread nor a drain needed it yet;
     // none: the host had no memory for it.)
     let Some(texture) = hosted.texture(crate::texevents::Maker::Slot) else {
+        crate::telemetry::record_null_texture();
         #[cfg(feature = "diagnostics")]
         crate::nullviews::made(crate::nullviews::REFUSED);
         return None;
@@ -3730,6 +3738,7 @@ fn make_event_found(
     // SAFETY: the hosted texture stays live through descriptor construction.
     let shape = unsafe { texture.GetDesc() };
     if !fits(&shape, Some(&mut desc.Format), false, &[]) || !in_texture_desc(&shape, &view_words(&desc), 4, false) {
+        crate::telemetry::record_null_texture();
         #[cfg(feature = "diagnostics")]
         crate::nullviews::made(crate::nullviews::REFUSED);
         return None;

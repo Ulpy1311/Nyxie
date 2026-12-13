@@ -373,6 +373,8 @@ struct Change {
     found_hashes: Option<Arc<Hashes>>,
     /// With [`kept_check`]: the hashes of the pieces its reads brought.
     hashes: Hashes,
+    /// When the change was queued, for Release mip-upgrade latency telemetry.
+    opened_at: Option<std::time::Instant>,
 }
 
 /// A handle's record.
@@ -742,6 +744,7 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
         found,
         found_hashes,
         hashes: Hashes::new(),
+        opened_at: crate::telemetry::enabled().then(std::time::Instant::now),
     });
 }
 
@@ -1767,6 +1770,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     let (Some(shape), Some(hosted)) = (c.shape, c.hosted) else { return };
     if c.found {
         let Some(name) = c.name else { return };
+        crate::telemetry::record_mip_cache_hit();
         // The texture it shows already: the change's hold is let go.
         if r.shown.as_ref().is_some_and(|(_, _, h)| Arc::ptr_eq(h, &hosted)) {
             store.release(name, &hosted);
@@ -1798,6 +1802,11 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     // The levels it holds already, with nothing brought: no change.
     if c.new.0 == c.new.1 && r.shown.as_ref().is_some_and(|(first, ..)| *first == c.first) {
         return;
+    }
+    if c.new.0 < c.new.1
+        && let Some(opened_at) = c.opened_at
+    {
+        crate::telemetry::record_mip_change(opened_at.elapsed().as_micros() as u64, c.first == 0);
     }
     // Whether it will hold every piece of its levels, and their hashes.
     let mut whole = missing == 0;
@@ -2036,7 +2045,7 @@ impl Store {
             self.trim_to_limit(frame);
             return;
         };
-        self.limit = kept_limit(f.target(), kept_cap());
+        self.limit = kept_limit(f.target(), f.used, self.kept_bytes, kept_cap());
         self.trim_to_limit(frame);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
         let asked = f.used.saturating_add(f.reserve()).saturating_sub(f.target());
@@ -2101,9 +2110,23 @@ impl Store {
     }
 }
 
-/// An explicit launch limit takes precedence over the target-based ceiling.
-fn kept_limit(target: u64, cap: Option<u64>) -> u64 {
-    cap.unwrap_or_else(|| (target / 24).clamp(128 << 20, 512 << 20))
+/// An explicit launch limit takes precedence over the headroom-aware ceiling.
+/// When `cap` is None (`Auto`), scales with `(target / 8)` and free VRAM
+/// headroom above non-kept allocations (`target - (used - kept_bytes)`),
+/// keeping at least a 128 MiB floor and capping at 1536 MiB so roomy GPUs
+/// (12+ GB) avoid mip-reupload churn while tight GPUs still stay safely under
+/// their DXGI budget.
+fn kept_limit(target: u64, used: u64, kept_bytes: u64, cap: Option<u64>) -> u64 {
+    if let Some(explicit) = cap {
+        return explicit;
+    }
+    const MIN_KEPT: u64 = 128 << 20;
+    const MAX_KEPT: u64 = 1536 << 20;
+    let non_kept = used.saturating_sub(kept_bytes);
+    let room = target.saturating_sub(non_kept);
+    let target_cap = (target / 8).clamp(MIN_KEPT, MAX_KEPT);
+    let headroom_cap = (room / 3).saturating_mul(2);
+    target_cap.min(headroom_cap).max(MIN_KEPT)
 }
 
 /// `LARP_KEPT_MIPS_MB=<n>`: an optional override of [`kept_limit`], in MiB.
@@ -3641,11 +3664,16 @@ mod kept_limit_tests {
 
     #[test]
     fn the_mip_ceiling_scales_with_the_target_and_honours_explicit_limits() {
-        assert_eq!(kept_limit(0, None), 128 << 20);
-        assert_eq!(kept_limit(7680 << 20, None), 320 << 20);
-        assert_eq!(kept_limit(u64::MAX, None), 512 << 20);
-        assert_eq!(kept_limit(7680 << 20, Some(0)), 0);
-        assert_eq!(kept_limit(7680 << 20, Some(1024 << 20)), 1024 << 20);
+        assert_eq!(kept_limit(0, 0, 0, None), 128 << 20);
+        assert_eq!(kept_limit(7680 << 20, 4000 << 20, 0, None), 960 << 20);
+        // Tight VRAM (e.g. 6 GB card with ~210 MiB headroom) stays near the floor.
+        assert_eq!(kept_limit(4900 << 20, 4890 << 20, 200 << 20, None), 140 << 20);
+        // 12 GB RTX 3060 (~10671 MiB target, ~9130 MiB non-kept -> ~1541 MiB room) scales ~1 GiB.
+        let rtx3060 = kept_limit(10671 << 20, 9572 << 20, 442 << 20, None);
+        assert!(rtx3060 > (900 << 20) && rtx3060 <= (1340 << 20));
+        assert_eq!(kept_limit(u64::MAX, 0, 0, None), 1536 << 20);
+        assert_eq!(kept_limit(7680 << 20, 0, 0, Some(0)), 0);
+        assert_eq!(kept_limit(7680 << 20, 0, 0, Some(1024 << 20)), 1024 << 20);
     }
 }
 

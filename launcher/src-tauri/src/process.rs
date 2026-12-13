@@ -254,6 +254,11 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_XESS_FG",
     "LARP_MFG_UNLOCKER",
     "LARP_DLSS_PRESET",
+    "LARP_DLSS_PRESET_DLAA",
+    "LARP_DLSS_PRESET_QUALITY",
+    "LARP_DLSS_PRESET_BALANCED",
+    "LARP_DLSS_PRESET_PERFORMANCE",
+    "LARP_RR_PRESET",
     "LARP_DLSS_INT8",
     "LARP_DLSS_INT8_DIR",
     "LARP_OWNED",
@@ -275,6 +280,8 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DS_TRIGGER_STRENGTH",
     "LARP_DS_LIGHTBAR",
     "LARP_MIP_BIAS",
+    "LARP_ANISOTROPY",
+    "LARP_IMAGE_TELEMETRY",
     "LARP_KEPT_MIPS_MB",
     "LARP_DSTORAGE_CACHE_GB",
 ];
@@ -329,6 +336,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
 
     config::validate_path("gameDir", &paths.game_dir)?;
     config::validate_path("cacheDir", &paths.cache_dir)?;
+    config::ensure_outside_game_dir(&paths.cache_dir, &paths.game_dir, "Shader cache folder")?;
     config::validate_path("shaderReplace", &paths.shader_replace)?;
 
     fs::create_dir_all(&paths.cache_dir).context("Creating the shader cache directory")?;
@@ -378,6 +386,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         config::validate_path("bindings", &paths.bindings)
             .context("Key bindings file (Settings -> Keybinds)")?;
     }
+    config::ensure_outside_game_dir(&paths.data_dir, &paths.game_dir, "Save and settings folder")?;
     let data = config::data_dir(&paths.data_dir)?;
     child.env("LARP_DATA_DIR", data);
     let dlss_dir = resolve_runtime_dir(root, &paths.game_dir, "dlss", "nvngx_dlss.dll")
@@ -411,21 +420,28 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if let Some(dir) = sdl_dir {
         child.env("LARP_SDL_PATH", dir);
     }
-    let bindings_file = if saved_bindings {
+    let bindings_file = if saved_bindings && !config::is_inside_dir(&paths.bindings, &paths.game_dir)
+    {
+        Some(paths.bindings.clone())
+    } else if saved_bindings && config::allow_game_dir_writes() {
         Some(paths.bindings.clone())
     } else {
-        // New files go to the launch folder's data dir; an existing
-        // bindings.ini in the game folder is still honoured when present.
+        // New files always go to data_dir (never into game_dir, because the game's
+        // F10 menu writes live edits back to LARP_MNK_BINDINGS). When data_dir lacks
+        // bindings.ini but game_dir has an existing one, seed data_dir once read-only.
         let local = paths.data_dir.join("bindings.ini");
         let game_file = paths.game_dir.join("bindings.ini");
         if local.is_file() {
             Some(local)
         } else if game_file.is_file() {
-            Some(game_file)
+            if config::allow_game_dir_writes() {
+                Some(game_file)
+            } else {
+                let _ = fs::copy(&game_file, &local);
+                if local.is_file() { Some(local) } else { None }
+            }
         } else if crate::bindings::save(&local, crate::bindings::Bindings::default()).is_ok() {
             Some(local)
-        } else if crate::bindings::save(&game_file, crate::bindings::Bindings::default()).is_ok() {
-            Some(game_file)
         } else {
             None
         }
@@ -472,6 +488,19 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
     if launch.dlss_preset != DEFAULT {
         child.env("LARP_DLSS_PRESET", &launch.dlss_preset);
+    }
+    for (key, value) in [
+        ("LARP_DLSS_PRESET_DLAA", &launch.dlss_preset_dlaa),
+        ("LARP_DLSS_PRESET_QUALITY", &launch.dlss_preset_quality),
+        ("LARP_DLSS_PRESET_BALANCED", &launch.dlss_preset_balanced),
+        ("LARP_DLSS_PRESET_PERFORMANCE", &launch.dlss_preset_performance),
+    ] {
+        if value != DEFAULT && !value.is_empty() {
+            child.env(key, value);
+        }
+    }
+    if launch.rr_preset != DEFAULT && !launch.rr_preset.is_empty() {
+        child.env("LARP_RR_PRESET", &launch.rr_preset);
     }
     if launch.dlss_int8 != "off" {
         let dir = resolve_runtime_dir(root, &paths.game_dir, "dlss-int8", "dlssg_sm86.dll")
@@ -538,9 +567,27 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if launch.ds_lightbar != "dynamic" && !launch.ds_lightbar.is_empty() {
         child.env("LARP_DS_LIGHTBAR", &launch.ds_lightbar);
     }
-    if let Some(bias) = launch.mip_bias {
-        child.env("LARP_MIP_BIAS", bias.to_string());
+    match launch.mip_bias_mode.as_str() {
+        "auto-soft" => {
+            child.env("LARP_MIP_BIAS", "auto-soft");
+        }
+        "auto" => {
+            child.env("LARP_MIP_BIAS", "auto");
+        }
+        "custom" => {
+            if let Some(bias) = launch.mip_bias {
+                child.env("LARP_MIP_BIAS", bias.to_string());
+            }
+        }
+        _ => {}
     }
+    if matches!(launch.anisotropy.as_str(), "2" | "4" | "8" | "16") {
+        child.env("LARP_ANISOTROPY", &launch.anisotropy);
+    }
+    child.env(
+        "LARP_IMAGE_TELEMETRY",
+        if launch.image_telemetry { "1" } else { "0" },
+    );
     if let Some(mb) = launch.kept_mips_mb {
         child.env("LARP_KEPT_MIPS_MB", mb.to_string());
     }
@@ -1314,8 +1361,8 @@ mod tests {
                 .unwrap()
         };
         // Nyxie order once the saved path is gone: an existing data-dir file
-        // wins, then an existing game-folder file, then a new file is
-        // created in the data dir.
+        // wins, otherwise an existing game-folder file is copied read-only into
+        // the data dir so in-game edits never mutate the game folder.
         let local = root.join("data").join("bindings.ini");
         assert_eq!(selected(&config), local);
         assert!(local.is_file() && !config.paths.bindings.exists());
@@ -1323,7 +1370,8 @@ mod tests {
         fs::write(&game_file, b"existing custom bindings").unwrap();
         assert_eq!(selected(&config), local);
         fs::remove_file(&local).unwrap();
-        assert_eq!(selected(&config), game_file);
+        assert_eq!(selected(&config), local);
+        assert_eq!(fs::read(&local).unwrap(), b"existing custom bindings");
         assert_eq!(fs::read(&game_file).unwrap(), b"existing custom bindings");
         config.paths.bindings = root.join("custom.ini");
         fs::write(&config.paths.bindings, b"custom").unwrap();
@@ -1483,6 +1531,11 @@ mod tests {
         let launch = &mut config.launch;
         launch.resolution = "1920x1080".into();
         launch.dlss_preset = "k".into();
+        launch.dlss_preset_dlaa = "M".into();
+        launch.dlss_preset_quality = "K".into();
+        launch.dlss_preset_balanced = "K".into();
+        launch.dlss_preset_performance = "L".into();
+        launch.rr_preset = "J".into();
         launch.dlss_int8 = "m-int8".into();
         launch.ultimate_edition = true;
         launch.allow_tearing = false;
@@ -1490,7 +1543,9 @@ mod tests {
         launch.ds_haptics = false;
         launch.ds_trigger_strength = "weak".into();
         launch.ds_lightbar = "off".into();
+        launch.mip_bias_mode = "custom".into();
         launch.mip_bias = Some(-0.5);
+        launch.anisotropy = "16".into();
         launch.kept_mips_mb = Some(1024);
         launch.dstorage_cache_gb = Some(4);
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
@@ -1500,7 +1555,17 @@ mod tests {
             .map(|(key, _)| key.to_string_lossy().to_ascii_uppercase())
             .filter(|key| key.starts_with("LARP_"))
             .collect();
-        for key in ["LARP_RESOLUTION", "LARP_NO_TEARING", "LARP_MIP_BIAS", "LARP_KEPT_MIPS_MB", "LARP_DSTORAGE_CACHE_GB"] {
+        for key in [
+            "LARP_RESOLUTION",
+            "LARP_NO_TEARING",
+            "LARP_MIP_BIAS",
+            "LARP_ANISOTROPY",
+            "LARP_IMAGE_TELEMETRY",
+            "LARP_DLSS_PRESET_QUALITY",
+            "LARP_RR_PRESET",
+            "LARP_KEPT_MIPS_MB",
+            "LARP_DSTORAGE_CACHE_GB",
+        ] {
             assert!(set.iter().any(|k| k == key), "{key} not set by the test launch");
         }
         for key in &set {

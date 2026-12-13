@@ -38,13 +38,13 @@ $dlss = 'https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c3
 $fsr = 'https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX'
 $runtimes = @{
     D3D12 = @{
-        Label = 'Microsoft Direct3D 12 Agility SDK 1.620.2'
+        Label = 'Microsoft Direct3D 12 Agility SDK 1.621.0'
         Folder = 'D3D12'
         Signer = 'Microsoft Corporation'
-        Archive = 'https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg'
-        ArchiveSha256 = '70489669C2BBEAF318B62D72B0AC3E753D521387BFC848C9763791C4E920BFCC'
+        Archive = 'https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.621.0/microsoft.direct3d.d3d12.1.621.0.nupkg'
+        ArchiveSha256 = '560FB6B1904812529FB505A71840674EC1F34BBE48FBA47729170370CDAF0141'
         Files = @(
-            (New-RuntimeFile 'D3D12Core.dll' '70A6D47D335B4A15180544C01A35B84474522A369DC582D85FE057313A3AEAA0' 'build/native/bin/x64/D3D12Core.dll')
+            (New-RuntimeFile 'D3D12Core.dll' '156098A8827828F378FC62D1A148B44CD062429E7DEC14F109540F7B5B2048DF' 'build/native/bin/x64/D3D12Core.dll')
             (New-RuntimeFile 'LICENSE.txt' 'C30B054818F141F016901BBB6260069BED3BDB0EE30BBAD52F389258EC1A50AF')
             (New-RuntimeFile 'LICENSE-CODE.txt' '903DF5512F7D02609FED0C780A9B704F5A3EEB6E4D84EBE42A29845C81899A3C')
         )
@@ -139,12 +139,12 @@ $runtimes = @{
         )
     }
     SDL3 = @{
-        Label = 'SDL3 3.4.20'
+        Label = 'SDL3 3.4.22'
         Folder = 'bin\sdl'
-        Archive = 'https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20-win32-x64.zip'
-        ArchiveSha256 = '368BED8B24E44AD9EA372990814F2343FCFB9E468ABB7F8F4A3BC146C7304752'
+        Archive = 'https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22-win32-x64.zip'
+        ArchiveSha256 = '274A51D063F1E66DC4A529AF80E52E5F9DE382BE3F045B84F0560D76B277F417'
         Files = @(
-            (New-RuntimeFile 'SDL3.dll' '66844F10251CC1C10619ED5D8E4E3224F564900EE6D69BA87D63DE782ADDAE40')
+            (New-RuntimeFile 'SDL3.dll' '6CFFCF8ABEA2D0368AC7685E1E9BDF02A4F8D02BC33F623801F5898DE70C9AA1')
             (New-RuntimeFile 'sdl3-license.txt' '1C040B8271B37E5076359F8FD54240E371114112924D2DF81EF87C7D6A1DFDFD' 'LICENSE.txt')
         )
     }

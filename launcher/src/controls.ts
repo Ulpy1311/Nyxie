@@ -223,10 +223,45 @@ export const launchFields: LaunchFieldMeta[] = [
   },
   {
     key: 'dlssPreset',
-    label: 'DLSS model preset',
-    description: 'Changes how DLSS rebuilds the image. Leave on Auto if unsure.',
+    label: 'DLSS model preset (Global)',
+    description: 'Default DLSS preset across modes unless overridden below. K is recommended.',
     control: 'select',
     choices: [['default', 'Default (K)'], ...pairChoices('M', 'L', 'K', 'J', 'E', 'D', 'C', 'B', 'A')],
+  },
+  {
+    key: 'dlssPresetDlaa',
+    label: 'DLSS preset: DLAA (Native)',
+    description: 'Override DLSS preset for Native / DLAA mode.',
+    control: 'select',
+    choices: [['default', 'Inherit Global'], ...pairChoices('M', 'L', 'K', 'J', 'E', 'D', 'C', 'B', 'A')],
+  },
+  {
+    key: 'dlssPresetQuality',
+    label: 'DLSS preset: Quality',
+    description: 'Override DLSS preset for Quality mode.',
+    control: 'select',
+    choices: [['default', 'Inherit Global'], ...pairChoices('M', 'L', 'K', 'J', 'E', 'D', 'C', 'B', 'A')],
+  },
+  {
+    key: 'dlssPresetBalanced',
+    label: 'DLSS preset: Balanced',
+    description: 'Override DLSS preset for Balanced mode.',
+    control: 'select',
+    choices: [['default', 'Inherit Global'], ...pairChoices('M', 'L', 'K', 'J', 'E', 'D', 'C', 'B', 'A')],
+  },
+  {
+    key: 'dlssPresetPerformance',
+    label: 'DLSS preset: Performance',
+    description: 'Override DLSS preset for Performance mode.',
+    control: 'select',
+    choices: [['default', 'Inherit Global'], ...pairChoices('M', 'L', 'K', 'J', 'E', 'D', 'C', 'B', 'A')],
+  },
+  {
+    key: 'rrPreset',
+    label: 'Ray Reconstruction preset',
+    description: 'DLSS Ray Reconstruction denoiser preset when RR is active (Default is F).',
+    control: 'select',
+    choices: [['default', 'Default (F)'], ...pairChoices('M', 'L', 'K', 'J', 'G', 'F', 'E', 'D', 'C', 'B', 'A')],
   },
   {
     key: 'dlssInt8',
@@ -244,11 +279,41 @@ export const launchFields: LaunchFieldMeta[] = [
     ],
   },
   {
-    key: 'mipBias',
+    key: 'mipBiasMode',
     label: 'Texture Mip Bias',
-    description: 'Lower values sharpen textures but may cause shimmer.',
+    description: 'Auto scales sampler LOD bias from render-to-display ratio to reduce upscaler texture blur.',
+    control: 'select',
+    choices: [
+      ['auto-soft', 'Auto (Soft · log2(ratio))'],
+      ['auto', 'Auto (Sharp · log2(ratio) - 1)'],
+      ['off', 'Off (Title default)'],
+      ['custom', 'Custom offset'],
+    ],
+  },
+  {
+    key: 'mipBias',
+    label: 'Custom Mip Bias Offset',
+    description: 'Manual texture LOD offset when Texture Mip Bias is set to Custom (e.g. -1.0).',
     control: 'decimal',
-    placeholder: 'Auto',
+    placeholder: '-1.0',
+  },
+  {
+    key: 'anisotropy',
+    label: 'Anisotropic Filtering',
+    description: 'Forces anisotropic filtering on filtered 3D samplers (skips point, shadow comparison, and flat-LOD samplers).',
+    control: 'segmented',
+    choices: [
+      ['off', 'Off'],
+      ['4', '4x'],
+      ['8', '8x'],
+      ['16', '16x'],
+    ],
+  },
+  {
+    key: 'imageTelemetry',
+    label: 'Image & Streaming Telemetry',
+    description: 'Logs mip-upgrade latency, null view counts, and dropped indirect draws every ~30s for A/B testing.',
+    control: 'toggle',
   },
   {
     key: 'streamBudget',
@@ -454,6 +519,10 @@ export const upscalingTabFields: string[] = [
   'upscaler_mode',
   'ray_reconstruction',
   'upscaler_sharpening',
+  'upscaler_sharpener',
+  'mipBiasMode',
+  'mipBias',
+  'anisotropy',
   'frame_generation',
   'frame_generator',
   'useMfgUnlocker',
@@ -467,13 +536,17 @@ export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir'
 /** Advanced tuning fields moved cleanly out of everyday tabs. */
 export const advancedEngineFields: string[] = [
   'dlssPreset',
+  'dlssPresetDlaa',
+  'dlssPresetQuality',
+  'dlssPresetBalanced',
+  'dlssPresetPerformance',
+  'rrPreset',
   'dlssInt8',
-  'upscaler_sharpener',
+  'imageTelemetry',
   'asyncCompute',
   'f16Native',
   'lazyPipelines',
   'subrenderWorkers',
-  'mipBias',
   'streamBudget',
   'cardBudget',
   'keptMipsMb',
@@ -497,7 +570,7 @@ export const friendlyDescriptions: Record<string, string> = {
   upscaler_mode: 'Choose Quality for detail, Performance for speed or DLAA for native resolution.',
   ray_reconstruction: 'Uses DLSS to reduce noise in reflections and lighting.',
   upscaler_sharpening: 'Adjusts edge sharpness after upscaling.',
-  upscaler_sharpener: 'RCAS reduces halos. CAS brings out fine detail.',
+  upscaler_sharpener: 'RCAS reduces halos. CAS adds fine detail. Depth-Aware RCAS boosts distant detail and protects edges.',
   frame_generation: 'Adds extra frames for smoother motion.',
   frame_generator: 'DLSS needs an RTX card. FSR works on most GPUs.',
   reflex: 'Reduces the delay between input and what you see.',
@@ -557,6 +630,7 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
   upscaler_sharpener: [
     { value: 'default', label: 'RCAS', matches: ['default', 'rcas'] },
     { value: 'cas', label: 'CAS' },
+    { value: 'da-rcas', label: 'Depth-Aware RCAS' },
   ],
   frame_generation: [
     { value: 'default', label: 'Off', matches: ['default', 'off'] },
@@ -608,6 +682,12 @@ export function advancedGroup({ key }: Definition): string {
   }
   if (/(water|mirror|reflection|ssro)/.test(key)) return 'Water & Reflections'
   if (key.startsWith('vehicle_') || key.startsWith('ped_')) return 'World, Vehicles & Peds'
+  if (
+    /^(lod_scale|grass_lod|imposter_quality|tree_quality|tree_tessellation_enabled|small_cull_threshold)$/.test(key) ||
+    key.startsWith('tex_lod_scale_')
+  ) {
+    return 'Far Detail & Distance LOD'
+  }
   if (/(lod|texture|tex_|mip|cull|imposter)/.test(key) && !key.startsWith('weapon_')) return 'LOD & Streaming'
   return 'World, Vehicles & Peds'
 }
@@ -616,6 +696,7 @@ export const advancedGroups = [
   'Shadows & Ray Tracing',
   'Lighting & Global Illumination',
   'Water & Reflections',
+  'Far Detail & Distance LOD',
   'LOD & Streaming',
   'World, Vehicles & Peds',
 ]

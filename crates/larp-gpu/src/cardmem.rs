@@ -469,6 +469,7 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64) {
         pipelines = { let [made, loaded, ..] = crate::pipeline::host_counts(); made + loaded },
         "card memory summary"
     );
+    crate::telemetry::log_summary(crate::list::take_indirect_summary());
 }
 
 /// The streaming pressure's level now, for the menu and the panel.

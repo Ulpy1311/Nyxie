@@ -29,9 +29,17 @@ export interface LaunchOptions {
   ultimateEdition: boolean
   viceCityPack: boolean
   dlssPreset: string
+  dlssPresetDlaa: string
+  dlssPresetQuality: string
+  dlssPresetBalanced: string
+  dlssPresetPerformance: string
+  rrPreset: string
   dlssInt8: string
   rt: string
+  mipBiasMode: string
   mipBias: number | null
+  anisotropy: string
+  imageTelemetry: boolean
   subrenderWorkers: number
   lazyPipelines: boolean
   perfOverlay: boolean

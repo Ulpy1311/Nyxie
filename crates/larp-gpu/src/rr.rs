@@ -95,7 +95,7 @@ pub(crate) fn preset() -> u32 {
     static PRESET: OnceLock<u32> = OnceLock::new();
     *PRESET.get_or_init(|| {
         let raw = std::env::var("LARP_RR_PRESET").unwrap_or_default();
-        match raw.trim().to_ascii_lowercase().as_str() {
+        let val = match raw.trim().to_ascii_lowercase().as_str() {
             "default" => 0,
             "a" => 1,
             "b" => 2,
@@ -109,7 +109,11 @@ pub(crate) fn preset() -> u32 {
             "l" => 12,
             "m" => 13,
             _ => 6,
+        };
+        if !raw.trim().is_empty() {
+            tracing::info!(requested = %raw.trim(), preset = val, "LARP_RR_PRESET configured");
         }
+        val
     })
 }
 

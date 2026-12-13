@@ -34,6 +34,8 @@ use windows::Win32::Graphics::Direct3D12::*;
 
 /// The environment variable name.
 pub(crate) const SWITCH: &str = "LARP_MIP_BIAS";
+/// Optional anisotropic filtering override (`off`/`auto`, or `2`..=`16`).
+pub(crate) const ANISOTROPY_SWITCH: &str = "LARP_ANISOTROPY";
 
 /// Samplers seen after which the summary is logged (or [`SUMMARY_AFTER`]).
 const SUMMARY_SAMPLERS: u64 = 256;
@@ -47,6 +49,7 @@ static RENDER_RATIO: AtomicU32 = AtomicU32::new(0);
 /// Set once the one-time histogram summary has been logged so steady-state
 /// sampler creation never touches the stats mutex.
 static SUMMARISED: AtomicBool = AtomicBool::new(false);
+static ANISO_ANNOUNCED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Mode {
@@ -75,6 +78,28 @@ pub(crate) fn parse(value: &str) -> Mode {
 fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
     *MODE.get_or_init(|| std::env::var(SWITCH).map_or(Mode::Off, |v| parse(&v)))
+}
+
+/// Parses an anisotropy override (`"2"`..=`"16"`, `"16x"`, or `"off"`/`"auto"`).
+pub(crate) fn parse_anisotropy(value: &str) -> Option<u32> {
+    let trimmed = value.trim().trim_end_matches(['x', 'X']).trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("off")
+        || trimmed.eq_ignore_ascii_case("auto")
+    {
+        return None;
+    }
+    trimmed
+        .parse::<u32>()
+        .ok()
+        .filter(|&n| n >= 2)
+        .map(|n| n.clamp(2, 16))
+}
+
+/// The anisotropy level configured by `LARP_ANISOTROPY` at startup.
+fn anisotropy() -> Option<u32> {
+    static LEVEL: OnceLock<Option<u32>> = OnceLock::new();
+    *LEVEL.get_or_init(|| std::env::var(ANISOTROPY_SWITCH).ok().and_then(|v| parse_anisotropy(&v)))
 }
 
 /// Updates the render-to-display width ratio used by `LARP_MIP_BIAS=auto`
@@ -130,7 +155,18 @@ enum Verdict {
 
 /// `desc` with `offset` added to its bias, or as it was when it is one of the
 /// kinds kept.
-fn apply(mut desc: D3D12_SAMPLER_DESC, offset: f32) -> (D3D12_SAMPLER_DESC, Verdict) {
+#[cfg(test)]
+fn apply(desc: D3D12_SAMPLER_DESC, offset: f32) -> (D3D12_SAMPLER_DESC, Verdict) {
+    apply_tuning(desc, offset, None)
+}
+
+/// `desc` with optional anisotropic promotion and `offset` added to its bias,
+/// leaving comparison, reduction, flat-LOD, and point samplers untouched.
+fn apply_tuning(
+    mut desc: D3D12_SAMPLER_DESC,
+    offset: f32,
+    aniso: Option<u32>,
+) -> (D3D12_SAMPLER_DESC, Verdict) {
     let filter = desc.Filter.0;
     let reduction = (filter >> 7) & 3;
     let verdict = if reduction == 1 || desc.ComparisonFunc != D3D12_COMPARISON_FUNC_NEVER {
@@ -141,17 +177,25 @@ fn apply(mut desc: D3D12_SAMPLER_DESC, offset: f32) -> (D3D12_SAMPLER_DESC, Verd
         Verdict::FlatLod
     } else if filter & 0x40 == 0 && filter & 0x14 == 0 {
         Verdict::Point
-    } else if offset == 0.0 {
-        Verdict::Same
     } else {
-        let bias = if desc.MipLODBias.is_nan() { 0.0 } else { desc.MipLODBias };
-        let new = (bias + offset).clamp(D3D12_MIP_LOD_BIAS_MIN, D3D12_MIP_LOD_BIAS_MAX);
-        if new == desc.MipLODBias {
-            Verdict::Same
-        } else {
-            desc.MipLODBias = new;
-            Verdict::Changed
+        let mut changed = false;
+        if let Some(level) = aniso {
+            let level = level.clamp(2, 16);
+            if desc.Filter != D3D12_FILTER_ANISOTROPIC || desc.MaxAnisotropy != level {
+                desc.Filter = D3D12_FILTER_ANISOTROPIC;
+                desc.MaxAnisotropy = level;
+                changed = true;
+            }
         }
+        if offset != 0.0 {
+            let bias = if desc.MipLODBias.is_nan() { 0.0 } else { desc.MipLODBias };
+            let new = (bias + offset).clamp(D3D12_MIP_LOD_BIAS_MIN, D3D12_MIP_LOD_BIAS_MAX);
+            if new != desc.MipLODBias {
+                desc.MipLODBias = new;
+                changed = true;
+            }
+        }
+        if changed { Verdict::Changed } else { Verdict::Same }
     };
     (desc, verdict)
 }
@@ -218,21 +262,27 @@ pub(crate) fn adjust_console(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
     adjust(console_desc(words))
 }
 
-/// The sampler the title made, with the switch's offset on its bias. Off (the
-/// default): `desc` as it came, at the cost of one `OnceLock` read.
+/// The sampler the title made, with any requested mip bias and anisotropy override.
+/// When both are off: `desc` untouched at the cost of `OnceLock` reads.
 pub(crate) fn adjust(desc: D3D12_SAMPLER_DESC) -> D3D12_SAMPLER_DESC {
     let mode = mode();
-    if mode == Mode::Off {
+    let aniso = anisotropy();
+    if mode == Mode::Off && aniso.is_none() {
         return desc;
     }
+    if let Some(level) = aniso
+        && !ANISO_ANNOUNCED.swap(true, Relaxed)
+    {
+        tracing::info!("LARP_ANISOTROPY: {level}x on eligible filtered samplers (point, comparison, flat LOD skipped)");
+    }
     let ratio = render_ratio();
-    let (out, verdict) = apply(desc, offset(mode, ratio));
+    let (out, verdict) = apply_tuning(desc, offset(mode, ratio), aniso);
     if SUMMARISED.load(Relaxed) {
         return out;
     }
     let mut stats = stats().lock().unwrap_or_else(|e| e.into_inner());
     let first = *stats.first.get_or_insert_with(Instant::now);
-    if !stats.announced {
+    if mode != Mode::Off && !stats.announced {
         stats.announced = true;
         tracing::info!(
             "LARP_MIP_BIAS: {}; offset now {:+.3} (render/display {})",
@@ -385,5 +435,45 @@ mod tests {
         assert_eq!(render_ratio(), Some(0.5));
         set_scale(None);
         assert_eq!(render_ratio(), None);
+    }
+
+    #[test]
+    fn anisotropy_parses_and_skips_protected_sampler_kinds() {
+        assert_eq!(parse_anisotropy(""), None);
+        assert_eq!(parse_anisotropy("off"), None);
+        assert_eq!(parse_anisotropy("auto"), None);
+        assert_eq!(parse_anisotropy("1"), None);
+        assert_eq!(parse_anisotropy("4"), Some(4));
+        assert_eq!(parse_anisotropy("8x"), Some(8));
+        assert_eq!(parse_anisotropy("16"), Some(16));
+        assert_eq!(parse_anisotropy("32"), Some(16));
+
+        let linear = desc(|_| {});
+        let (out, v) = apply_tuning(linear, 0.0, Some(16));
+        assert_eq!(v, Verdict::Changed);
+        assert_eq!(out.Filter, D3D12_FILTER_ANISOTROPIC);
+        assert_eq!(out.MaxAnisotropy, 16);
+        assert_eq!(out.MipLODBias, 0.0);
+
+        let point = desc(|w| {
+            w[1] = 0;
+            w[2] = 0;
+        });
+        let (out_point, vp) = apply_tuning(point, -1.0, Some(16));
+        assert_eq!(vp, Verdict::Point);
+        assert_eq!(out_point.Filter, point.Filter);
+
+        let cmp = desc(|w| w[16] = 4);
+        let (out_cmp, vc) = apply_tuning(cmp, -1.0, Some(16));
+        assert_eq!(vc, Verdict::Comparison);
+        assert_eq!(out_cmp.Filter, cmp.Filter);
+
+        let flat = desc(|w| {
+            w[9] = 3.0f32.to_bits();
+            w[10] = 3.0f32.to_bits();
+        });
+        let (out_flat, vf) = apply_tuning(flat, -1.0, Some(16));
+        assert_eq!(vf, Verdict::FlatLod);
+        assert_eq!(out_flat.Filter, flat.Filter);
     }
 }

@@ -97,6 +97,15 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_PERF_OVERLAY",
     "LARP_OVERLAY_THEME",
     "LARP_DLSS_PRESET",
+    "LARP_DLSS_PRESET_DLAA",
+    "LARP_DLSS_PRESET_ULTRA_QUALITY",
+    "LARP_DLSS_PRESET_QUALITY",
+    "LARP_DLSS_PRESET_BALANCED",
+    "LARP_DLSS_PRESET_PERFORMANCE",
+    "LARP_DLSS_PRESET_ULTRA_PERFORMANCE",
+    "LARP_RR_PRESET",
+    "LARP_ANISOTROPY",
+    "LARP_SHARPENER",
     "LARP_XESS_FG",
     // Input and prompts. Keep these exact so an unrelated new switch
     // still participates in the identity by default.
@@ -126,6 +135,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_MMCSS_RELAY",
     "LARP_ALIAS_TILED",
     "LARP_LATEWARP_PATH",
+    "LARP_IMAGE_TELEMETRY",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 3] = ["LARP_PRELOAD_", "LARP_LOG_", "LARP_FRAME_WARP"];
@@ -700,7 +710,9 @@ mod tests {
             "LARP_XESS_FG", "Larp_Input_Script", "LARP_PROMPTS", "LARP_MNK_BINDINGS", "LARP_DS_TRIGGERS",
             "LARP_DS_TRIGGER_STRENGTH", "LARP_DS_TRIGGER_RUMBLE", "LARP_DS_HAPTICS", "LARP_DS_LIGHTBAR",
             "LARP_DS_TOUCHPAD", "LARP_DS_SDL", "LARP_OWNED", "LARP_DSTORAGE_CACHE_GB", "LARP_SUBRENDER_WORKERS",
-            "LARP_ASYNC_COMPUTE",
+            "LARP_ASYNC_COMPUTE", "LARP_IMAGE_TELEMETRY", "LARP_ANISOTROPY", "LARP_RR_PRESET", "LARP_SHARPENER",
+            "LARP_DLSS_PRESET_DLAA", "LARP_DLSS_PRESET_ULTRA_QUALITY", "LARP_DLSS_PRESET_QUALITY",
+            "LARP_DLSS_PRESET_BALANCED", "LARP_DLSS_PRESET_PERFORMANCE", "LARP_DLSS_PRESET_ULTRA_PERFORMANCE",
         ] {
             let entries = with(key).unwrap_or_else(|| panic!("{key} invalidated the manifest"));
             assert_eq!(entries.get(&name(1)), Some(&name(2)));

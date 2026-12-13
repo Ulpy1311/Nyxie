@@ -54,18 +54,18 @@ struct Package {
 const PACKAGES: &[Package] = &[
     Package {
         id: "agility",
-        title: "Direct3D 12 Agility SDK 1.620.2",
+        title: "Direct3D 12 Agility SDK 1.621.0",
         detail: "Microsoft’s Direct3D 12 runtime.",
         folder: "D3D12",
         source: Source::Archive {
-            url: "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg",
+            url: "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.621.0/microsoft.direct3d.d3d12.1.621.0.nupkg",
             pin: None,
         },
         members: &[
             Member::new(
                 "D3D12Core.dll",
                 "build/native/bin/x64/D3D12Core.dll",
-                "70A6D47D335B4A15180544C01A35B84474522A369DC582D85FE057313A3AEAA0",
+                "156098A8827828F378FC62D1A148B44CD062429E7DEC14F109540F7B5B2048DF",
             ),
             Member::new(
                 "LICENSE.txt",
@@ -76,18 +76,18 @@ const PACKAGES: &[Package] = &[
     },
     Package {
         id: "sdl",
-        title: "SDL3 3.4.20",
+        title: "SDL3 3.4.22",
         detail: "Window and controller support.",
         folder: "bin\\sdl",
         source: Source::Archive {
-            url: "https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20-win32-x64.zip",
+            url: "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22-win32-x64.zip",
             pin: None,
         },
         members: &[
             Member::new(
                 "SDL3.dll",
                 "SDL3.dll",
-                "66844F10251CC1C10619ED5D8E4E3224F564900EE6D69BA87D63DE782ADDAE40",
+                "6CFFCF8ABEA2D0368AC7685E1E9BDF02A4F8D02BC33F623801F5898DE70C9AA1",
             ),
             Member::new(
                 "sdl3-license.txt",

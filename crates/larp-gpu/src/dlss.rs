@@ -726,21 +726,34 @@ fn probe(allocate: GetParams, destroy: DestroyParams) -> Option<Layout> {
     None
 }
 
+/// Parses a preset string (`"A"`..=`"O"` or numeric), ignoring empty/`"default"`.
+fn parse_preset_value(value: &str) -> Option<u32> {
+    let v = value.trim();
+    if v.is_empty() || v.eq_ignore_ascii_case("default") {
+        return None;
+    }
+    match v.parse::<u32>() {
+        Ok(n) => Some(n),
+        Err(_) => match v.to_ascii_uppercase().as_bytes() {
+            [c @ b'A'..=b'O'] => Some(u32::from(c - b'A') + 1),
+            _ => None,
+        },
+    }
+}
+
 /// The preset asked (`LARP_DLSS_PRESET`: a letter or the number), else K.
 fn preset() -> u32 {
-    match std::env::var("LARP_DLSS_PRESET") {
-        Ok(v) => {
-            let v = v.trim();
-            match v.parse::<u32>() {
-                Ok(n) => n,
-                Err(_) => match v.to_ascii_uppercase().as_bytes() {
-                    [c @ b'A'..=b'O'] => u32::from(c - b'A') + 1,
-                    _ => PRESET_K,
-                },
-            }
-        }
-        Err(_) => PRESET_K,
-    }
+    std::env::var("LARP_DLSS_PRESET")
+        .ok()
+        .and_then(|v| parse_preset_value(&v))
+        .unwrap_or(PRESET_K)
+}
+
+fn preset_for_mode(env_key: &str, fallback: u32) -> u32 {
+    std::env::var(env_key)
+        .ok()
+        .and_then(|v| parse_preset_value(&v))
+        .unwrap_or(fallback)
 }
 
 fn preset_name(preset: u32) -> String {
@@ -1310,39 +1323,54 @@ fn make_feature(
     map.set_i32(c"DLSS.Feature.Create.Flags", flags);
     map.set_i32(c"DLSS.Enable.Output.Subrects", 0);
     map.set_i32(c"FreeMemOnReleaseFeature", 1);
-    let (feature_id, hints, preset_val) = if let Some(is_packed) = packed {
+    let (feature_id, _hints, preset_val) = if let Some(is_packed) = packed {
         map.set_i32(c"DLSS.Denoise.Mode", 1);
         map.set_i32(c"DLSS.Roughness.Mode", i32::from(is_packed));
         map.set_i32(c"DLSS.Use.HW.Depth", 1);
-        (
-            NGX_FEATURE_SUPER_SAMPLING_DENOISING,
-            [
-                c"RayReconstruction.Hint.Render.Preset.DLAA",
-                c"RayReconstruction.Hint.Render.Preset.Quality",
-                c"RayReconstruction.Hint.Render.Preset.Balanced",
-                c"RayReconstruction.Hint.Render.Preset.Performance",
-                c"RayReconstruction.Hint.Render.Preset.UltraPerformance",
-                c"RayReconstruction.Hint.Render.Preset.UltraQuality",
-            ],
-            crate::rr::preset(),
-        )
+        let rr_preset = crate::rr::preset();
+        for hint in [
+            c"RayReconstruction.Hint.Render.Preset.DLAA",
+            c"RayReconstruction.Hint.Render.Preset.Quality",
+            c"RayReconstruction.Hint.Render.Preset.Balanced",
+            c"RayReconstruction.Hint.Render.Preset.Performance",
+            c"RayReconstruction.Hint.Render.Preset.UltraPerformance",
+            c"RayReconstruction.Hint.Render.Preset.UltraQuality",
+        ] {
+            map.set_u32(hint, rr_preset);
+        }
+        (NGX_FEATURE_SUPER_SAMPLING_DENOISING, "RR", rr_preset)
     } else {
-        (
-            NGX_FEATURE_SUPER_SAMPLING,
-            [
-                c"DLSS.Hint.Render.Preset.DLAA",
-                c"DLSS.Hint.Render.Preset.Quality",
-                c"DLSS.Hint.Render.Preset.Balanced",
-                c"DLSS.Hint.Render.Preset.Performance",
-                c"DLSS.Hint.Render.Preset.UltraPerformance",
-                c"DLSS.Hint.Render.Preset.UltraQuality",
-            ],
-            ngx.preset,
-        )
+        let mode_hints = [
+            (c"DLSS.Hint.Render.Preset.DLAA", "LARP_DLSS_PRESET_DLAA"),
+            (c"DLSS.Hint.Render.Preset.Quality", "LARP_DLSS_PRESET_QUALITY"),
+            (c"DLSS.Hint.Render.Preset.Balanced", "LARP_DLSS_PRESET_BALANCED"),
+            (c"DLSS.Hint.Render.Preset.Performance", "LARP_DLSS_PRESET_PERFORMANCE"),
+            (c"DLSS.Hint.Render.Preset.UltraPerformance", "LARP_DLSS_PRESET_ULTRA_PERFORMANCE"),
+            (c"DLSS.Hint.Render.Preset.UltraQuality", "LARP_DLSS_PRESET_ULTRA_QUALITY"),
+        ];
+        let mut overrides = Vec::new();
+        for (hint, env_key) in mode_hints {
+            let val = preset_for_mode(env_key, ngx.preset);
+            map.set_u32(hint, val);
+            if val != ngx.preset {
+                overrides.push(format!(
+                    "{}={}",
+                    env_key.trim_start_matches("LARP_DLSS_PRESET_").to_ascii_lowercase(),
+                    preset_name(val)
+                ));
+            }
+        }
+        if !overrides.is_empty() {
+            tracing::info!(
+                base = %preset_name(ngx.preset),
+                overrides = %overrides.join(", "),
+                "DLSS per-mode render presets active"
+            );
+        }
+        (NGX_FEATURE_SUPER_SAMPLING, "SR", ngx.preset)
     };
-    for hint in hints {
-        map.set_u32(hint, preset_val);
-    }
+    let _ = preset_val;
+    let preset_val = if packed.is_some() { crate::rr::preset() } else { ngx.preset };
     let mut handle = std::ptr::null_mut();
     // (What the feature takes of the card is in no pool of the account:
     // the system's figures around its making say it.)
@@ -1755,7 +1783,13 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         ran = true;
         // The colour's host copy once, for the upscaler and Ray Reconstruction both.
         let color_res = input_resource(list, title_color).cloned();
-        let found = (color_res.as_ref().map(Interface::as_raw), input(list, depth), input(list, vectors), output(list, out));
+        let depth_res = input_resource(list, title_depth).cloned();
+        let found = (
+            color_res.as_ref().map(Interface::as_raw),
+            depth_res.as_ref().map(Interface::as_raw),
+            input(list, vectors),
+            output(list, out),
+        );
         let (Some(color), Some(depth), Some(vectors), Some(out)) = found else {
             SKIPPED.fetch_add(1, Relaxed);
             static SAID: AtomicBool = AtomicBool::new(false);
@@ -1901,7 +1935,16 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 );
             }
             if let Some((src, strength, mode)) = sharpen_src {
-                crate::sharpen::record_from(list, state, &src, out, hdr, strength, mode);
+                crate::sharpen::record_from(
+                    list,
+                    state,
+                    &src,
+                    out,
+                    hdr,
+                    strength,
+                    mode,
+                    depth_res.as_ref().map(|d| (d, planes, depth_inverted)),
+                );
             }
             // The frame's depth, motion vectors and camera, for the frame
             // generated at its present.
@@ -2007,6 +2050,16 @@ mod tests {
         for backend in [FSR, XESS] {
             assert_eq!(scaled_size(1920, 1080, 0.5, backend), (960, 544));
         }
+    }
+
+    #[test]
+    fn per_mode_preset_parser_handles_letters_numbers_and_default() {
+        assert_eq!(super::parse_preset_value("default"), None);
+        assert_eq!(super::parse_preset_value(""), None);
+        assert_eq!(super::parse_preset_value("K"), Some(11));
+        assert_eq!(super::parse_preset_value("m"), Some(13));
+        assert_eq!(super::parse_preset_value("12"), Some(12));
+        assert_eq!(super::parse_preset_value("Z"), None);
     }
 
     #[test]

@@ -329,9 +329,30 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   if (key === 'upscaler_mode' || key === 'upscaler_sharpening') {
     if (up === 'off') return { disabled: true, offHint: t('Choose DLSS, FSR or XeSS to adjust this.') }
   }
-  if (key === 'dlssPreset' || key === 'ray_reconstruction' || key === 'dlssInt8') {
+  if (
+    key === 'dlssPreset' ||
+    key === 'dlssPresetDlaa' ||
+    key === 'dlssPresetQuality' ||
+    key === 'dlssPresetBalanced' ||
+    key === 'dlssPresetPerformance' ||
+    key === 'ray_reconstruction' ||
+    key === 'dlssInt8'
+  ) {
     if (up === 'off' || up === 'fsr' || up === 'xess') {
       return { disabled: true, offHint: t('Only when Upscaler is set to DLSS or Auto.') }
+    }
+  }
+  if (key === 'rrPreset') {
+    if (up === 'off' || up === 'fsr' || up === 'xess') {
+      return { disabled: true, offHint: t('Only when Upscaler is set to DLSS or Auto.') }
+    }
+    if (settingValue('ray_reconstruction') !== 'on') {
+      return { disabled: true, offHint: t('Only when Ray Reconstruction is on.') }
+    }
+  }
+  if (key === 'mipBias') {
+    if (config.launch.mipBiasMode !== 'custom') {
+      return { disabled: true, offHint: t('Choose Custom under Texture Mip Bias to enter a manual offset.') }
     }
   }
   if (key === 'upscaler_sharpener') {
@@ -1559,6 +1580,131 @@ function renderFieldByKey(key: string): string {
   return ''
 }
 
+type PicturePresetId = 'sharp' | 'balanced' | 'performance'
+
+interface PicturePresetSpec {
+  id: PicturePresetId
+  title: string
+  tagline: string
+  mode: string
+  sharp: string
+  sharpener: string
+  sharpenerLabel: string
+  mipBiasMode: string
+  mipBiasLabel: string
+  anisotropy: string
+  dlssPreset: string
+}
+
+const PICTURE_PRESETS: PicturePresetSpec[] = [
+  {
+    id: 'sharp',
+    title: 'Sharp (Quality)',
+    tagline: '67% render scale, clear detail',
+    mode: 'quality',
+    sharp: '0.3',
+    sharpener: 'da-rcas',
+    sharpenerLabel: 'DA-RCAS',
+    mipBiasMode: 'auto-soft',
+    mipBiasLabel: 'Auto (Soft)',
+    anisotropy: '16',
+    dlssPreset: 'K',
+  },
+  {
+    id: 'balanced',
+    title: 'Balanced',
+    tagline: '58% render scale, balanced FPS',
+    mode: 'balanced',
+    sharp: '0.3',
+    sharpener: 'da-rcas',
+    sharpenerLabel: 'DA-RCAS',
+    mipBiasMode: 'auto-soft',
+    mipBiasLabel: 'Auto (Soft)',
+    anisotropy: '16',
+    dlssPreset: 'K',
+  },
+  {
+    id: 'performance',
+    title: 'Performance',
+    tagline: '50% render scale, max FPS',
+    mode: 'performance',
+    sharp: '0.2',
+    sharpener: 'default',
+    sharpenerLabel: 'RCAS',
+    mipBiasMode: 'auto-soft',
+    mipBiasLabel: 'Auto (Soft)',
+    anisotropy: '16',
+    dlssPreset: 'K',
+  },
+]
+
+function isPicturePresetActive(p: PicturePresetSpec): boolean {
+  const expectedUpscaler = isNvidiaGpu() ? 'dlss' : 'fsr'
+  const up = settingValue('upscaler')
+  const mode = settingValue('upscaler_mode')
+  const sharp = settingValue('upscaler_sharpening')
+  const shp = settingValue('upscaler_sharpener')
+  const expectedSharpenerMatch = p.sharpener === 'default' ? shp === 'default' || shp === 'rcas' : shp === p.sharpener
+  return (
+    (up === expectedUpscaler || (isNvidiaGpu() && up === 'default')) &&
+    mode === p.mode &&
+    sharp === p.sharp &&
+    expectedSharpenerMatch &&
+    config.launch.mipBiasMode === p.mipBiasMode &&
+    config.launch.anisotropy === p.anisotropy &&
+    (!isNvidiaGpu() || config.launch.dlssPreset === p.dlssPreset)
+  )
+}
+
+function renderPicturePresetsCard(): string {
+  const nvidia = isNvidiaGpu()
+  const cards = PICTURE_PRESETS.map(p => {
+    const active = isPicturePresetActive(p)
+    const upName = nvidia ? 'DLSS' : 'FSR'
+    const specLine = nvidia
+      ? `${upName} ${t(p.mode === 'quality' ? 'Quality' : p.mode === 'balanced' ? 'Balanced' : 'Performance')} · ${p.sharp} ${p.sharpenerLabel} · Mip ${t(p.mipBiasLabel)} · ${p.anisotropy}x AF · ${p.dlssPreset}`
+      : `${upName} ${t(p.mode === 'quality' ? 'Quality' : p.mode === 'balanced' ? 'Balanced' : 'Performance')} · ${p.sharp} · Mip ${t(p.mipBiasLabel)} · ${p.anisotropy}x AF`
+    return `
+      <button type="button" class="pic-preset-card" data-picture-preset="${p.id}" aria-pressed="${active}">
+        <span class="pic-preset-top">
+          <span class="pic-preset-title">${tx(p.title)}</span>
+          <span class="pic-preset-tag">${tx(p.tagline)}</span>
+        </span>
+        <span class="pic-preset-spec">${esc(specLine)}</span>
+      </button>`
+  }).join('')
+  return `
+    <div class="adv-section pic-presets-section">
+      <div class="pic-presets-head">
+        <h3 class="adv-section-title">${tx('Picture Presets')}</h3>
+        <span class="pic-presets-note">${tx('Each button shows the exact values it applies.')}</span>
+      </div>
+      <div class="pic-presets-grid">${cards}</div>
+    </div>`
+}
+
+function applyPicturePreset(id: PicturePresetId): void {
+  const p = PICTURE_PRESETS.find(item => item.id === id)
+  if (!p) return
+  const up = isNvidiaGpu() ? 'dlss' : 'fsr'
+  config.launch.mipBiasMode = p.mipBiasMode
+  config.launch.anisotropy = p.anisotropy
+  if (isNvidiaGpu()) {
+    config.launch.dlssPreset = p.dlssPreset
+  }
+  void saveConfig(t(p.title)).catch(() => undefined)
+  pendingSettingWrites.upscaler = up
+  pendingSettingWrites.upscaler_mode = p.mode
+  pendingSettingWrites.upscaler_sharpening = p.sharp
+  pendingSettingWrites.upscaler_sharpener = p.sharpener
+  values.upscaler = up
+  values.upscaler_mode = p.mode
+  values.upscaler_sharpening = p.sharp
+  values.upscaler_sharpener = p.sharpener
+  void flushSettingWrites(t('Picture preset: {0}', t(p.title)))
+  refreshSettingsViewPreservingFocus()
+}
+
 function renderUpscalingCallout(): string {
   const nvidia = isNvidiaGpu()
   const stack = dlssFgStackState()
@@ -2210,6 +2356,7 @@ function drawSettingsTabContent(): void {
   if (settingsTab === 'upscaling') {
     host.innerHTML = `
       ${renderUpscalingCallout()}
+      ${renderPicturePresetsCard()}
       ${renderDlssRuntimeCallouts()}
       <div class="flat-rows">${upscalingTabFields.map(renderFieldByKey).join('')}</div>`
     return
@@ -2290,7 +2437,12 @@ function drawSettingsTabContent(): void {
       )
       if (!defs.length) return ''
       untestedCount += defs.length
+      const groupNote =
+        group === 'Far Detail & Distance LOD'
+          ? `<p class="setting-desc adv-group-note">${tx('Untested title offsets - effect on GTA VI host build is unverified; raising these increases CPU draw calls and VRAM.')}</p>`
+          : ''
       return `<div class="adv-group-title">${tx(group)} · ${defs.length}</div>
+        ${groupNote}
         <div class="flat-rows inset">${defs.map(renderTitleSettingRow).join('')}</div>`
     })
     .join('')
@@ -3220,27 +3372,37 @@ function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: ke
 
 function applyBestPreset(): void {
   const nvidia = isNvidiaGpu()
+  config.launch.mipBiasMode = 'auto-soft'
+  config.launch.anisotropy = '16'
   if (nvidia) {
     config.launch.useMfgUnlocker = true
+    config.launch.dlssPreset = 'K'
     void saveConfig(t('MFG-Unlocker: On')).catch(() => undefined)
     pendingSettingWrites.upscaler = 'dlss'
     pendingSettingWrites.upscaler_mode = 'quality'
+    pendingSettingWrites.upscaler_sharpening = '0.3'
+    pendingSettingWrites.upscaler_sharpener = 'da-rcas'
     pendingSettingWrites.frame_generation = '2x'
     pendingSettingWrites.frame_generator = 'dlss'
     pendingSettingWrites.reflex = 'on'
     values.upscaler = 'dlss'
     values.upscaler_mode = 'quality'
+    values.upscaler_sharpening = '0.3'
+    values.upscaler_sharpener = 'da-rcas'
     values.frame_generation = '2x'
     values.frame_generator = 'dlss'
     values.reflex = 'on'
     void flushSettingWrites(t('DLSS Quality + DLSS FG 2× + Reflex'))
   } else {
+    void saveConfig(t('Picture preset: {0}', t('Balanced'))).catch(() => undefined)
     pendingSettingWrites.upscaler = 'fsr'
     pendingSettingWrites.upscaler_mode = 'quality'
+    pendingSettingWrites.upscaler_sharpening = '0.3'
     pendingSettingWrites.frame_generation = '2x'
     pendingSettingWrites.frame_generator = 'fsr'
     values.upscaler = 'fsr'
     values.upscaler_mode = 'quality'
+    values.upscaler_sharpening = '0.3'
     values.frame_generation = '2x'
     values.frame_generator = 'fsr'
     void flushSettingWrites(t('FSR Quality + FSR FG 2×'))
@@ -3995,6 +4157,8 @@ function wireEvents(): void {
           b.setAttribute('aria-pressed', String(b.dataset.logFilter === logFilter))
         }
         appendConsoleLines(logLines, true)
+      } else if (button.dataset.picturePreset) {
+        applyPicturePreset(button.dataset.picturePreset as PicturePresetId)
       } else if (button.dataset.preset) {
         const nextPreset = button.dataset.preset as PresetId
         config.theme = buildThemeForPreset(nextPreset)

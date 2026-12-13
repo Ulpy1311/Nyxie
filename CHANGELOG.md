@@ -8,6 +8,19 @@
 > read them before re-merging a newer upstream snapshot (baseline `096ef46` = v0.6.1,
 > branch `upstream-063` = v0.6.3).
 
+## 5.0.3 - Clear Picture hotfix: real Mip Bias Auto, 16x AF, headroom texture cache, DA-RCAS, and telemetry
+
+Hotfix over 5.0.2 (`Vodka v0.6.3` base preserved) targeting visual clarity, texture residency stability, game-folder write safety, and A/B observability without invalidating the translated DXIL shader cache (`larp-shader` and `shader_cache.rs` untouched):
+
+- **Game folder write protection and bindings migration:** Added `is_inside_dir` / `ensure_outside_game_dir` checks so `LARP_DATA_DIR`, `LARP_CACHE_DIR`, and `LARP_MNK_BINDINGS` writes never target `paths.game_dir` (overrideable only via `LARP_ALLOW_GAME_DIR_WRITES=1`). Legacy `bindings.ini` paths inside the game folder are migrated read-only to `dataDir\bindings.ini` on config load. Added `scripts/game-guard.ps1` and `scripts/session-report.ps1`.
+- **Real Texture Mip Bias Auto:** Added `launch.mipBiasMode` (`auto-soft`, `auto`, `off`, `custom`). Legacy `"mipBias": null` configs migrate cleanly to `auto-soft` so `LARP_MIP_BIAS=auto-soft` activates during upscaling instead of leaving the title at `Off`.
+- **Anisotropic Filtering override (`LARP_ANISOTROPY`):** Added `Off / 4x / 8x / 16x` override in `larp-gpu::mip_bias` that promotes eligible filtered 3D samplers to `D3D12_FILTER_ANISOTROPIC` while skipping point, comparison, min/max reduction, and flat-LOD samplers.
+- **Per-mode DLSS presets & exposed Ray Reconstruction preset:** `LARP_DLSS_PRESET_{DLAA,QUALITY,BALANCED,PERFORMANCE,ULTRA_QUALITY,ULTRA_PERFORMANCE}` and `LARP_RR_PRESET` are exposed in Launcher UI and preserved in `warm-manifest-v1` runtime-only allowlists.
+- **Depth-Aware RCAS sharpener (`da-rcas`):** Added compute variant adapted from OptiScaler's `DA_RCAS_Shader.h` (depth linearization + depth-gradient silhouette halo protection + gentle distance clarity scaling), with safe fallback to standard RCAS if a depth buffer format or SRV is unavailable.
+- **Headroom-aware kept texture cache:** Updated `larp-gpu::mips::kept_limit` (when `LARP_KEPT_MIPS_MB` is unset / Auto) to scale with free VRAM headroom up to 1536 MiB (`~1 GiB` on 12 GB cards instead of the fixed `442-512 MiB` ceiling) while keeping a 128 MiB floor and tightening cleanly on small-VRAM GPUs.
+- **UI clarity & telemetry:** Added **Picture Presets** card (`Sharp (Quality)`, `Balanced`, `Performance`) on Upscaling showing exact settings applied, separated **Far Detail & Distance LOD** in Experimental graphics with explicit untested notice, and added lightweight `LARP_IMAGE_TELEMETRY` reporting mip-upgrade median/p95 latency, cache hits, null view counters, and indirect execution drops alongside `card memory summary`.
+- **Verified runtime updates:** Updated Microsoft D3D12 Agility SDK to `1.621.0` (`D3D12SDKVersion = 621`, Microsoft Authenticode verified) and SDL3 to `3.4.22` (`release-3.4.22` git hash verified). Kept DLSS `310.9.16`, Streamline `2.14.16`, XeSS `3.0.2`, FidelityFX `2.4.0`, and MFG-Unlocker `1.7.3` (already latest upstream).
+
 ## 5.0.2 - Vodka v0.6.3 update: first-menu input, DLSS reflections, smoother aiming
 
 Nyxie 5.0.2 carries the upstream Vodka v0.6.2 + v0.6.3 changes (entries below), merged onto

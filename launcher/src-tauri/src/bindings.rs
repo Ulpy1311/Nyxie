@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::settings;
+use crate::{config, settings};
 
 pub const ACTION_KEYS: &[&str] = &[
     "MoveUp",
@@ -160,7 +160,7 @@ pub fn resolve_path(bindings: &Path, game_dir: &Path, base: &Path, data_dir: &Pa
     }
     // Match the order prepare_command uses when launching the game, so the
     // file shown here is the file Play reads: an existing data-dir file
-    // wins, then an existing game-folder file, then new files go to data.
+    // wins, then an existing game-folder file (read-only), then data dir.
     let local = data_dir.join("bindings.ini");
     if !data_dir.as_os_str().is_empty() && local.is_file() {
         return local;
@@ -174,10 +174,43 @@ pub fn resolve_path(bindings: &Path, game_dir: &Path, base: &Path, data_dir: &Pa
     if !data_dir.as_os_str().is_empty() {
         return local;
     }
-    if !game_dir.as_os_str().is_empty() {
-        return game_dir.join("bindings.ini");
-    }
     base.join("bindings.ini")
+}
+
+/// Resolves where to write `bindings.ini`, refusing paths inside `game_dir`
+/// unless `LARP_ALLOW_GAME_DIR_WRITES=1`. When migrating from an existing
+/// read-only `game_dir\bindings.ini` into `data_dir\bindings.ini`, copies any
+/// pre-existing file once so unknown INI sections are preserved.
+pub fn resolve_write_path(
+    bindings: &Path,
+    game_dir: &Path,
+    base: &Path,
+    data_dir: &Path,
+) -> Result<PathBuf> {
+    let target = if !bindings.as_os_str().is_empty() && !config::is_inside_dir(bindings, game_dir) {
+        bindings.to_owned()
+    } else if !bindings.as_os_str().is_empty() && config::allow_game_dir_writes() {
+        bindings.to_owned()
+    } else if !data_dir.as_os_str().is_empty() {
+        config::ensure_outside_game_dir(data_dir, game_dir, "Save and settings folder")?;
+        let local = data_dir.join("bindings.ini");
+        if !local.exists() && !game_dir.as_os_str().is_empty() {
+            let game_file = game_dir.join("bindings.ini");
+            if game_file.is_file() {
+                if let Some(parent) = local.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::copy(&game_file, &local);
+            }
+        }
+        local
+    } else {
+        let fallback = base.join("bindings.ini");
+        config::ensure_outside_game_dir(&fallback, game_dir, "Key bindings file")?;
+        fallback
+    };
+    config::ensure_outside_game_dir(&target, game_dir, "Key bindings file")?;
+    Ok(target)
 }
 
 fn parse_flag(input: &str) -> Option<bool> {
@@ -839,5 +872,22 @@ mod tests {
         assert_eq!(parse(&format_ini(&parsed)).unwrap(), parsed);
         assert!(parse("A = NotAKey\n").is_err());
         assert!(parse("just text\n").is_err());
+    }
+
+    #[test]
+    fn write_path_never_targets_game_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("game");
+        let data = dir.path().join("data");
+        let base = dir.path().join("base");
+        fs::create_dir_all(&game).unwrap();
+        let game_file = game.join("bindings.ini");
+        fs::write(&game_file, "Enabled = 1\n[Plugin]\nKeep = yes\n").unwrap();
+
+        assert_eq!(resolve_path(Path::new(""), &game, &base, &data), game_file);
+        let write_target = resolve_write_path(&game_file, &game, &base, &data).unwrap();
+        assert_eq!(write_target, data.join("bindings.ini"));
+        assert!(write_target.is_file());
+        assert!(fs::read_to_string(&write_target).unwrap().contains("Keep = yes"));
     }
 }

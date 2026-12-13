@@ -49,9 +49,17 @@ pub struct LaunchOptions {
     pub ultimate_edition: bool,
     pub vice_city_pack: bool,
     pub dlss_preset: String,
+    pub dlss_preset_dlaa: String,
+    pub dlss_preset_quality: String,
+    pub dlss_preset_balanced: String,
+    pub dlss_preset_performance: String,
+    pub rr_preset: String,
     pub dlss_int8: String,
     pub rt: String,
+    pub mip_bias_mode: String,
     pub mip_bias: Option<f32>,
+    pub anisotropy: String,
+    pub image_telemetry: bool,
     pub subrender_workers: u8,
     pub lazy_pipelines: bool,
     pub perf_overlay: bool,
@@ -85,9 +93,17 @@ impl Default for LaunchOptions {
             ultimate_edition: false,
             vice_city_pack: false,
             dlss_preset: DEFAULT.into(),
+            dlss_preset_dlaa: DEFAULT.into(),
+            dlss_preset_quality: DEFAULT.into(),
+            dlss_preset_balanced: DEFAULT.into(),
+            dlss_preset_performance: DEFAULT.into(),
+            rr_preset: DEFAULT.into(),
             dlss_int8: "off".into(),
             rt: "hardware".into(),
+            mip_bias_mode: "auto-soft".into(),
             mip_bias: None,
+            anisotropy: "off".into(),
+            image_telemetry: true,
             subrender_workers: 8,
             lazy_pipelines: false,
             perf_overlay: false,
@@ -211,14 +227,12 @@ impl Config {
             })
             .find(|file| file.is_file())
             .unwrap_or_default();
-        let bindings = from_env("LARP_MNK_BINDINGS").unwrap_or_else(|| {
-            let file = game_dir.join("bindings.ini");
-            if file.is_absolute() && file.is_file() {
-                file
-            } else {
-                PathBuf::new()
-            }
-        });
+        // Never point default bindings inside the game folder; leave empty so
+        // launch/keybind storage uses `dataDir\bindings.ini` and treats any
+        // pre-existing `gameDir\bindings.ini` as read-only import source.
+        let bindings = from_env("LARP_MNK_BINDINGS")
+            .filter(|path| !is_inside_dir(path, &game_dir))
+            .unwrap_or_default();
         // Portable: saves and settings always default into the launch folder,
         // never into the (external) game folder.
         let data_dir = from_env("LARP_DATA_DIR").unwrap_or_else(|| base.join("data"));
@@ -239,12 +253,26 @@ impl Config {
         let path = base.join("launcher-config.json");
         match fs::read(&path) {
             Ok(bytes) => {
+                let raw: Option<serde_json::Value> = serde_json::from_slice(&bytes).ok();
+                let had_mip_bias_mode = raw
+                    .as_ref()
+                    .and_then(|v| v.get("launch"))
+                    .and_then(|l| l.get("mipBiasMode"))
+                    .is_some();
                 let mut config: Self = serde_json::from_slice(&bytes)
                     .with_context(|| format!("Reading {}", path.display()))?;
                 let beside = env::current_exe()
                     .ok()
                     .and_then(|exe| exe.parent().map(Path::to_owned));
                 let mut dirty = migrate_core_exe(&mut config.paths, beside.as_deref());
+                if !had_mip_bias_mode {
+                    if config.launch.mip_bias.is_some() {
+                        config.launch.mip_bias_mode = "custom".into();
+                    } else {
+                        config.launch.mip_bias_mode = "auto-soft".into();
+                    }
+                    dirty = true;
+                }
                 // Portable rebase: a config written by a non-portable run points
                 // cache/data at the old per-user folders; move those defaults
                 // back beside the launcher. Deliberate custom paths elsewhere
@@ -266,6 +294,22 @@ impl Config {
                             dirty = true;
                         }
                     }
+                }
+                if !config.paths.game_dir.as_os_str().is_empty()
+                    && !config.paths.bindings.as_os_str().is_empty()
+                    && is_inside_dir(&config.paths.bindings, &config.paths.game_dir)
+                {
+                    if !config.paths.data_dir.as_os_str().is_empty() {
+                        let local = config.paths.data_dir.join("bindings.ini");
+                        if config.paths.bindings.is_file() && !local.exists() {
+                            if let Some(parent) = local.parent() {
+                                let _ = fs::create_dir_all(parent);
+                            }
+                            let _ = fs::copy(&config.paths.bindings, &local);
+                        }
+                    }
+                    config.paths.bindings.clear();
+                    dirty = true;
                 }
                 let clamped = config.launch.subrender_workers.clamp(5, 8);
                 if clamped != config.launch.subrender_workers {
@@ -318,12 +362,41 @@ impl Config {
                 }),
             "Choose a supported resolution"
         );
+        for (label, preset) in [
+            ("DLSS preset", &options.dlss_preset),
+            ("DLSS DLAA preset", &options.dlss_preset_dlaa),
+            ("DLSS Quality preset", &options.dlss_preset_quality),
+            ("DLSS Balanced preset", &options.dlss_preset_balanced),
+            ("DLSS Performance preset", &options.dlss_preset_performance),
+        ] {
+            ensure!(
+                matches!(
+                    preset.as_str(),
+                    "default" | "M" | "L" | "K" | "J" | "E" | "D" | "C" | "B" | "A"
+                ),
+                "Choose a supported {label}"
+            );
+        }
         ensure!(
             matches!(
-                options.dlss_preset.as_str(),
-                "default" | "M" | "L" | "K" | "J" | "E" | "D" | "C" | "B" | "A"
+                options.rr_preset.as_str(),
+                "default" | "A" | "B" | "C" | "D" | "E" | "F" | "G" | "J" | "K" | "L" | "M"
             ),
-            "Choose a supported DLSS preset"
+            "Choose a supported Ray Reconstruction preset"
+        );
+        ensure!(
+            matches!(
+                options.mip_bias_mode.as_str(),
+                "auto-soft" | "auto" | "custom" | "off"
+            ),
+            "Choose a supported mip bias mode"
+        );
+        ensure!(
+            matches!(
+                options.anisotropy.as_str(),
+                "off" | "2" | "4" | "8" | "16"
+            ),
+            "Choose a supported anisotropic filtering level"
         );
         ensure!(
             matches!(
@@ -397,6 +470,74 @@ pub fn absolute(path: &Path) -> Result<PathBuf> {
     ensure!(path.is_absolute(), "Choose an absolute path");
     // Keep the user-facing Windows path syntax for arguments and environment variables.
     Ok(path.to_owned())
+}
+
+fn normalize_for_compare(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let resolved = if let Some(anchor) = path.ancestors().find(|dir| dir.exists()) {
+        if let Ok(canon) = anchor.canonicalize()
+            && let Ok(tail) = path.strip_prefix(anchor)
+        {
+            canon.join(tail)
+        } else {
+            path.to_path_buf()
+        }
+    } else {
+        path.to_path_buf()
+    };
+    let mut out = PathBuf::new();
+    for comp in resolved.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            _ => out.push(comp.as_os_str()),
+        }
+    }
+    out
+}
+
+pub fn is_inside_dir(path: &Path, dir: &Path) -> bool {
+    if path.as_os_str().is_empty() || dir.as_os_str().is_empty() {
+        return false;
+    }
+    let path_norm = normalize_for_compare(path);
+    let dir_norm = normalize_for_compare(dir);
+    let mut p_iter = path_norm.components();
+    for d_comp in dir_norm.components() {
+        let Some(p_comp) = p_iter.next() else {
+            return false;
+        };
+        let equal = if cfg!(windows) {
+            p_comp
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&d_comp.as_os_str().to_string_lossy())
+        } else {
+            p_comp == d_comp
+        };
+        if !equal {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn allow_game_dir_writes() -> bool {
+    matches!(
+        env::var("LARP_ALLOW_GAME_DIR_WRITES").ok().as_deref(),
+        Some("1" | "true" | "TRUE" | "yes" | "YES")
+    )
+}
+
+pub fn ensure_outside_game_dir(path: &Path, game_dir: &Path, label: &str) -> Result<()> {
+    ensure!(
+        allow_game_dir_writes() || !is_inside_dir(path, game_dir),
+        "{label} must be outside the game folder so GTA VI files stay untouched ({})",
+        path.display()
+    );
+    Ok(())
 }
 
 fn is_in_source_tree(path: &Path) -> bool {
@@ -613,5 +754,64 @@ mod tests {
             Config::load(dir.path()).unwrap().theme.colors["accent"],
             "#333333"
         );
+    }
+
+    #[test]
+    fn migrates_bindings_out_of_game_dir_without_touching_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("GTA6");
+        let data = dir.path().join("data");
+        fs::create_dir_all(&game).unwrap();
+        let game_bindings = game.join("bindings.ini");
+        fs::write(&game_bindings, "Enabled = 1\nA = Shift\n").unwrap();
+
+        let cfg = serde_json::json!({
+            "paths": {
+                "gameDir": game,
+                "dataDir": data,
+                "cacheDir": dir.path().join("cache"),
+                "bindings": game_bindings
+            }
+        });
+        fs::write(
+            dir.path().join("launcher-config.json"),
+            serde_json::to_vec(&cfg).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = Config::load(dir.path()).unwrap();
+        assert!(loaded.paths.bindings.as_os_str().is_empty());
+        let migrated = data.join("bindings.ini");
+        assert!(migrated.is_file());
+        assert_eq!(
+            fs::read_to_string(&migrated).unwrap(),
+            "Enabled = 1\nA = Shift\n"
+        );
+        assert!(game.join("bindings.ini").is_file());
+        assert!(is_inside_dir(&game.join("sub").join("bindings.ini"), &game));
+        assert!(!is_inside_dir(&dir.path().join("GTA6_other").join("bindings.ini"), &game));
+    }
+
+    #[test]
+    fn mip_bias_mode_migrates_legacy_null_to_auto_soft_and_preserves_custom_number() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("launcher-config.json"),
+            r#"{"launch":{"mipBias":null}}"#,
+        )
+        .unwrap();
+        let auto_cfg = Config::load(dir.path()).unwrap();
+        assert_eq!(auto_cfg.launch.mip_bias_mode, "auto-soft");
+        assert_eq!(auto_cfg.launch.mip_bias, None);
+        assert!(auto_cfg.launch.image_telemetry);
+
+        fs::write(
+            dir.path().join("launcher-config.json"),
+            r#"{"launch":{"mipBias":-1.25}}"#,
+        )
+        .unwrap();
+        let custom_cfg = Config::load(dir.path()).unwrap();
+        assert_eq!(custom_cfg.launch.mip_bias_mode, "custom");
+        assert_eq!(custom_cfg.launch.mip_bias, Some(-1.25));
     }
 }

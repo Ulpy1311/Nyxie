@@ -2487,6 +2487,7 @@ extern "system" fn execute_indirect(
         return;
     }
     INDIRECT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    INDIRECT_SUMMARY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     thread_local! {
         static RECENT: [std::cell::Cell<Option<usize>>; 16] = const { [const { std::cell::Cell::new(None) }; 16] };
     }
@@ -2516,7 +2517,12 @@ extern "system" fn execute_indirect(
 pub(crate) fn take_indirect() -> u64 {
     INDIRECT.swap(0, std::sync::atomic::Ordering::Relaxed)
 }
+/// Indirect executions dropped since the last periodic summary.
+pub(crate) fn take_indirect_summary() -> u64 {
+    INDIRECT_SUMMARY.swap(0, std::sync::atomic::Ordering::Relaxed)
+}
 static INDIRECT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static INDIRECT_SUMMARY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 fn count_dispatch() {
     DISPATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
